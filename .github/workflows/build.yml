@@ -30,5 +30,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Fontix-installer
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
           retention-days: 30

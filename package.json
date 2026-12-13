@@ -1,7 +1,7 @@
 {
   "name": "fontix",
   "productName": "Fontix",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "ספריית פונטים עברית ל-Windows",
   "author": "אליאור מצליח סאסי",
   "main": "main.js",
