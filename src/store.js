@@ -65,7 +65,10 @@ const DEFAULT_DB = {
     runInBackground: true,
     startWithWindows: false,
     watchEnabled: false,
-    watchFolder: ''
+    watchFolder: '',
+    remoteEnabled: false,
+    remoteToken: '',
+    remotePort: 47821
   }
 };
 

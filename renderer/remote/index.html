@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Fontix">
+<meta name="theme-color" content="#1d1d1f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>Fontix</title>
+<link rel="stylesheet" href="remote.css">
+</head>
+<body>
+<header class="top">
+  <button id="back" class="icon" aria-label="חזרה" hidden>→</button>
+  <img src="/icon.png" alt="" width="26" height="26">
+  <h1 id="title">Fontix</h1>
+  <span id="conn" class="conn" role="status"></span>
+</header>
+<main id="main" tabindex="-1"></main>
+<nav class="tabs" aria-label="מסכים">
+  <button data-tab="library" aria-current="page">ספרייה</button>
+  <button data-tab="camera">צילום</button>
+  <button data-tab="google">Google Fonts</button>
+</nav>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="remote.js"></script>
+</body>
+</html>

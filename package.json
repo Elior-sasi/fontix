@@ -1,7 +1,7 @@
 {
   "name": "fontix",
   "productName": "Fontix",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "ספריית פונטים עברית ל-Windows",
   "author": "אליאור מצליח סאסי",
   "main": "main.js",
@@ -18,16 +18,17 @@
     "adm-zip": "^0.5.16",
     "electron-updater": "^6.3.9",
     "fontkit": "^2.0.4",
+    "qrcode": "^1.5.4",
     "wawoff2": "^2.0.1"
   },
   "devDependencies": {
     "@fontsource/rubik": "^5.1.0",
     "@resvg/resvg-js": "^2.6.2",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/heb": "^1.0.0",
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8",
-    "tesseract.js": "^7.0.0",
-    "@tesseract.js-data/heb": "^1.0.0",
-    "@tesseract.js-data/eng": "^1.0.0"
+    "tesseract.js": "^7.0.0"
   },
   "build": {
     "appId": "com.eliorsasi.fontix",

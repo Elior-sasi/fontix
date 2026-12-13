@@ -13,6 +13,8 @@ const scanner = require('./src/scanfile');
 const drive = require('./src/drive');
 const sitefonts = require('./src/sitefonts');
 const sfnt = require('./src/sfnt');
+const http = require('http');
+const os = require('os');
 const { Store, DEFAULT_DB } = require('./src/store');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
@@ -235,7 +237,7 @@ function createMain() {
     width: 1440, height: 900, minWidth: 980, minHeight: 620,
     backgroundColor: '#1d1d1f', title: 'Fontix', show: false,
     icon: path.join(__dirname, 'build', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, backgroundThrottling: false }
   });
   mainWin.loadURL(appUrl('renderer/index.html'));
   mainWin.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) mainWin.show(); });
@@ -518,6 +520,7 @@ const handlers = {
     Object.assign(db.data.settings, patch);
     if (patch.hotkey && patch.hotkey !== before) registerHotkey();
     if ('watchEnabled' in patch || 'watchFolder' in patch) startWatch(true);
+    if ('remoteEnabled' in patch) startRemote();
     if ('startWithWindows' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!patch.startWithWindows, args: ['--hidden'] });
     changed();
   },
@@ -732,6 +735,14 @@ const handlers = {
     changed();
     return r.filePaths[0];
   },
+  'remote-info': async () => {
+    const s = db.data.settings;
+    if (!s.remoteEnabled) return { enabled: false };
+    const url = remoteUrl();
+    return { enabled: true, url, qr: await require('qrcode').toDataURL(url, { margin: 1, width: 260 }) };
+  },
+  'remote-new-token': () => { db.data.settings.remoteToken = crypto.randomBytes(12).toString('hex'); db.save(); startRemote(); },
+  'remote-reply': (rid, result) => { const fn = remoteWaits.get(rid); if (fn) { remoteWaits.delete(rid); fn(result); } },
   'detect-in-main': (url) => {
     if (!mainWin) createMain();
     mainWin.show(); mainWin.focus();
@@ -836,6 +847,107 @@ for (const [name, fn] of Object.entries(handlers)) {
   });
 }
 
+// ---------- phone remote (LAN) ----------
+let remoteServer = null;
+const remoteWaits = new Map();
+function lanAddress() {
+  const all = [];
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) all.push(a.address);
+  return all.find((a) => /^192\.168\./.test(a)) || all.find((a) => /^10\./.test(a)) || all.find((a) => /^172\.(1[6-9]|2\d|3[01])\./.test(a)) || all[0] || '127.0.0.1';
+}
+function remoteUrl() { const s = db.data.settings; return `http://${lanAddress()}:${s.remotePort || 47821}/?t=${s.remoteToken}`; }
+function stopRemote() { if (remoteServer) { remoteServer.close(); remoteServer = null; } }
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+function sendJson(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let n = 0;
+    req.on('data', (c) => { n += c.length; if (n > limit) { reject(new Error('too big')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (e) { reject(e); } });
+  });
+}
+// Asks the main window (where OCR and shape matching run) to identify a photo.
+function identifyInMain(image) {
+  return new Promise((resolve, reject) => {
+    if (!mainWin) createMain();
+    const rid = crypto.randomBytes(6).toString('hex');
+    const t = setTimeout(() => { remoteWaits.delete(rid); reject(new Error('timeout')); }, 120000);
+    remoteWaits.set(rid, (r) => { clearTimeout(t); resolve(r); });
+    const send = () => mainWin.webContents.send('remote-identify', { rid, image });
+    if (mainWin.webContents.isLoading()) mainWin.webContents.once('did-finish-load', () => setTimeout(send, 1500)); else send();
+  });
+}
+function remoteState() {
+  const fontsList = publicFonts().filter((f) => !f.inactive).map((f) => ({ id: f.id, family: f.family, fullName: f.fullName, postscript: f.postscript, hebrewName: f.hebrewName, weight: f.weight, italic: f.italic, hasHebrew: f.hasHebrew, category: f.category, subfamily: f.subfamily, size: f.size, hebrew: f.hebrew, languages: f.languages }));
+  return { fonts: fontsList, libraries: db.data.libraries.filter((l) => !l.disabled).map((l) => ({ id: l.id, name: l.name, fontIds: l.fontIds })), favorites: db.data.favorites, tags: db.data.tags, smartLibs: db.data.smartLibs, ratings: db.data.ratings };
+}
+function startRemote() {
+  stopRemote();
+  const s = db.data.settings;
+  if (!s.remoteEnabled) return;
+  if (!s.remoteToken) { s.remoteToken = crypto.randomBytes(12).toString('hex'); db.save(); }
+  const root = path.join(__dirname, 'renderer', 'remote');
+  remoteServer = http.createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url, 'http://x');
+      if (!u.pathname.startsWith('/api/')) {
+        // static files of the phone page (and the app icon)
+        let rel = u.pathname === '/' ? 'index.html' : decodeURIComponent(u.pathname.slice(1));
+        let file = rel === 'icon.png' ? path.join(__dirname, 'build', 'icon.png') : path.resolve(root, rel);
+        if (rel !== 'icon.png' && !file.startsWith(root)) { res.writeHead(403); res.end(); return; }
+        fs.readFile(file, (err, data) => {
+          if (err) { res.writeHead(404); res.end(); return; }
+          res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+          res.end(data);
+        });
+        return;
+      }
+      const tok = req.headers['x-fontix-token'] || u.searchParams.get('t');
+      if (tok !== db.data.settings.remoteToken) { sendJson(res, 401, { error: 'הקוד לא תקין. סרוק שוב את ה-QR במחשב.' }); return; }
+      const api = u.pathname.slice(5);
+      if (api === 'state' && req.method === 'GET') return sendJson(res, 200, remoteState());
+      if (api.startsWith('font/') && req.method === 'GET') {
+        const f = fontById(api.slice(5));
+        res.writeHead(200, { 'Content-Type': 'font/ttf', 'Cache-Control': 'max-age=86400' });
+        fs.createReadStream(f.file).pipe(res);
+        return;
+      }
+      if (api === 'remote-font' && req.method === 'GET') {
+        const buf = await handlers['fetch-font'](u.searchParams.get('url'), null);
+        res.writeHead(200, { 'Content-Type': 'font/woff2', 'Cache-Control': 'max-age=86400' }); res.end(buf); return;
+      }
+      if (api === 'catalog' && req.method === 'GET') {
+        const cat = await web.catalog(P.catalog);
+        const heb = u.searchParams.get('hebrew') === '1';
+        const q = (u.searchParams.get('q') || '').toLowerCase();
+        const have = new Set(publicFonts().map((f) => (f.family || '').toLowerCase()));
+        const list = cat.filter((c) => c.type === 'google' && (!heb || c.subsets.includes('hebrew')) && (!q || c.family.toLowerCase().includes(q)))
+          .slice(0, 80).map((c) => ({ ...c, installed: have.has(c.family.toLowerCase()), preview: web.previewUrl(c, heb && c.subsets.includes('hebrew')) }));
+        return sendJson(res, 200, list);
+      }
+      if (req.method !== 'POST') { sendJson(res, 404, { error: 'not found' }); return; }
+      const body = await readBody(req, 15 * 1024 * 1024);
+      if (api === 'copy-pc') { clipboard.writeText(String(body.text || '')); if (body.id) addRecent(body.id, 'copy'); db.save(); toast('הועתק מהטלפון: ' + String(body.text).slice(0, 60), 'ok'); return sendJson(res, 200, { ok: true }); }
+      if (api === 'favorite') { const on = handlers['toggle-favorite'](body.id); return sendJson(res, 200, { on }); }
+      if (api === 'catalog-install') {
+        const cat = await web.catalog(P.catalog);
+        const item = cat.find((c) => c.id === body.id);
+        if (!item) return sendJson(res, 404, { error: 'לא נמצא בקטלוג' });
+        const r = await handlers['catalog-install'](item, null);
+        return sendJson(res, 200, r);
+      }
+      if (api === 'identify') {
+        if (!/^data:image\//.test(body.image || '')) return sendJson(res, 400, { error: 'צריך תמונה' });
+        const r = await identifyInMain(body.image);
+        return sendJson(res, 200, r);
+      }
+      sendJson(res, 404, { error: 'not found' });
+    } catch (e) { sendJson(res, 500, { error: e.message }); }
+  });
+  remoteServer.on('error', (e) => toast('השלט לטלפון לא הופעל: ' + (e.code === 'EADDRINUSE' ? 'הפורט תפוס' : e.message), 'warn'));
+  remoteServer.listen(s.remotePort || 47821, '0.0.0.0');
+}
+
 // ---------- watch folder ----------
 let watcher = null;
 let watchTimer = null;
@@ -934,6 +1046,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   createTray();
   startWatch(false);
+  startRemote();
   setupBrowserDownloads();
   createMain();
   registerHotkey();

@@ -425,7 +425,7 @@ function identifyView(main) {
           const hb = await similar.hebrewForImage(crop, both.checked ? catalogData : null, (item, heb) => api.call('catalog-preview-url', item, heb));
           const c3 = h('div', { class: 'card' }, h('h3', { text: 'פונטים עבריים בסגנון דומה' }));
           const ul3 = h('ul', { class: 'results' });
-          for (const x of hb.local) ul3.append(resultRow(x.fam.rep, x.score, x.fam.name, 'דג סקרן שט בים'));
+          for (const x of hb.local) ul3.append(resultRow(x.face, x.score, x.fam.name, 'דג סקרן שט בים'));
           const have = installedFamilyNames();
           for (const x of hb.gf) {
             const installed = have.has(x.item.family.toLowerCase());
@@ -699,6 +699,30 @@ function settingsView(main) {
     h('label', { for: 's-watch', text: 'התקנה אוטומטית מתיקייה' }), wEn,
     h('span', { text: 'תיקייה:' }), h('div', { class: 'line' }, wPath, h('button', { class: 'btn small', text: 'בחירת תיקייה', onclick: async () => { const p = await call('watch-folder-dialog'); if (p) { wPath.textContent = p; wEn.checked = true; S.settings.watchFolder = p; S.settings.watchEnabled = true; } } })),
     h('div', { class: 'hint', text: 'כל פונט, ZIP או WOFF חדש שנשמר בתיקייה מותקן לבד, לספרייה האחרונה שבחרת. קבצים שכבר היו בתיקייה לא מותקנים.' }))));
+
+  // phone remote
+  const rEn = h('input', { type: 'checkbox', id: 's-remote', checked: !!s.remoteEnabled });
+  const rBox = h('div');
+  const drawRemote = async () => {
+    clear(rBox);
+    const info = await api.call('remote-info').catch(() => ({ enabled: false }));
+    if (!info.enabled) { rBox.append(h('p', { class: 'muted', text: 'כבוי' })); return; }
+    rBox.append(h('div', { class: 'line', style: { alignItems: 'flex-start' } },
+      h('img', { src: info.qr, alt: 'קוד QR לחיבור הטלפון', width: '200', height: '200', style: { borderRadius: '8px', background: '#fff' } }),
+      h('div', { style: { lineHeight: '1.9' } },
+        h('p', { style: { margin: 0 }, text: '1. סורקים את הקוד במצלמה של הטלפון.' }),
+        h('p', { style: { margin: 0 }, text: '2. בספארי: שיתוף, ואז "הוסף למסך הבית".' }),
+        h('p', { class: 'muted', style: { margin: 0 }, text: 'הטלפון והמחשב צריכים להיות באותה רשת Wi-Fi. אם Windows שואל על חומת האש, מאשרים "רשתות פרטיות".' }),
+        h('code', { text: info.url }),
+        h('div', { class: 'line' },
+          h('button', { class: 'btn small', text: 'העתקת הקישור', onclick: () => copyText(info.url) }),
+          h('button', { class: 'btn small', text: 'קוד חדש (מנתק טלפונים מחוברים)', onclick: async () => { await call('remote-new-token'); drawRemote(); } })))));
+  };
+  rEn.onchange = async () => { await set({ remoteEnabled: rEn.checked }); setTimeout(drawRemote, 400); };
+  v.append(h('div', { class: 'card' }, h('h3', { text: 'שלט לטלפון' }),
+    h('p', { class: 'muted', text: 'חיפוש בספרייה, העתקת שמות ללוח של המחשב, צילום וזיהוי פונטים והתקנה מרחוק - מהטלפון, ברשת הביתית.' }),
+    h('div', { class: 'line' }, rEn, h('label', { for: 's-remote', text: 'הפעלת השלט' })), rBox));
+  drawRemote();
 
   v.append(h('div', { class: 'card' }, h('h3', { text: 'טקסטים לדוגמה שלי' }), customs, h('div', { class: 'line' }, newSample, addSample), sErr));
 

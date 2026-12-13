@@ -326,6 +326,13 @@ function styleScore(a, b) {
   return Math.exp(-Math.sqrt(d));
 }
 
+function weightSpread(fam) {
+  const up = fam.faces.filter((f) => !f.italic && !f.inactive);
+  if (up.length <= 6) return up.length ? up : [fam.rep];
+  const step = (up.length - 1) / 5;
+  return [0, 1, 2, 3, 4, 5].map((i) => up[Math.round(i * step)]);
+}
+
 // Fonts of the other script that look like the given face. wantHebrew: target script.
 async function pairings(faceId, wantHebrew, opts) {
   opts = opts || {};
@@ -338,8 +345,8 @@ async function pairings(faceId, wantHebrew, opts) {
   const fams = S.families.filter((f) => (wantHebrew ? f.hasHebrew : f.languages.includes('latin') && !f.hasHebrew) && f.key !== (face.family || face.fullName).toLowerCase() && !f.rep.inactive);
   let n = 0;
   for (const fam of fams) {
-    const m = await metricsFor(fam.rep.id, loadFont(fam.rep), toText);
-    let score = styleScore(target, m);
+    let score = 0;
+    for (const f2 of weightSpread(fam)) score = Math.max(score, styleScore(target, await metricsFor(f2.id, loadFont(f2), toText)));
     // both have Latin glyphs: their Latin shapes are directly comparable
     if (wantHebrew && fam.languages.includes('latin') && tv && vectors[fam.rep.id]) score = 0.45 * score + 0.55 * cosine(tv, vectors[fam.rep.id]);
     // category agreement: a monospace or handwriting font is rarely a good partner for a text face
@@ -371,8 +378,13 @@ async function hebrewForImage(crop, catalog, previewUrl) {
   const target = lineMetrics(crop);
   const local = [];
   for (const fam of S.families.filter((f) => f.hasHebrew && !f.rep.inactive)) {
-    const m = await metricsFor(fam.rep.id, loadFont(fam.rep), HEB_LINE);
-    local.push({ fam, score: styleScore(target, m) });
+    // compare every weight (up to 6) and keep the best: a bold title should meet the bold face
+    let best = 0, bestFace = fam.rep;
+    for (const face of weightSpread(fam)) {
+      const sc = styleScore(target, await metricsFor(face.id, loadFont(face), HEB_LINE));
+      if (sc > best) { best = sc; bestFace = face; }
+    }
+    local.push({ fam, face: bestFace, score: best });
   }
   local.sort((a, b) => b.score - a.score);
   let gf = [];
