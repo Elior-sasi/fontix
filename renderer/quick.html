@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data:">
+<title>Fontix - חיפוש מהיר</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  body { border: 1px solid var(--ln); border-radius: 12px; }
+  .q-head { padding: 12px; border-bottom: 1px solid var(--ln); display: flex; gap: 8px; align-items: center; -webkit-app-region: drag; }
+  .q-head input { -webkit-app-region: no-drag; flex: 1; font-size: 1.1em; }
+  .q-list { flex: 1; overflow-y: auto; list-style: none; margin: 0; padding: 4px; }
+  .q-list li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 6px 10px; border-radius: 8px; cursor: pointer; align-items: center; }
+  .q-list li[aria-selected="true"] { background: var(--acs); }
+  .q-list .p { font-size: 26px; white-space: nowrap; overflow: hidden; grid-column: 1 / -1; line-height: 1.3; }
+  .q-help { padding: 6px 12px; border-top: 1px solid var(--ln); color: var(--mu); font-size: .85em; }
+</style>
+</head>
+<body>
+<div class="q-head"><img src="../build/icon.png" alt="" width="22" height="22"><label class="sr-only" for="q">חיפוש פונט</label><input id="q" class="field" type="search" placeholder="חיפוש פונט..." autocomplete="off" role="combobox" aria-expanded="true" aria-controls="ql" aria-autocomplete="list"></div>
+<ul id="ql" class="q-list" role="listbox" aria-label="תוצאות"></ul>
+<div class="q-help">Enter: שם מלא · Ctrl+1 משפחה · Ctrl+2 PostScript · Ctrl+3 עברי · Ctrl+4 CSS · Ctrl+O פתיחה ב-Fontix · Esc סגירה</div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script type="module" src="quick.js"></script>
+</body>
+</html>

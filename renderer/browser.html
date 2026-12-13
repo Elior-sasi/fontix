@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Fontix - דפדפן פונטים</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  .b-bar { display: flex; gap: 6px; padding: 8px 10px; background: var(--bar); border-bottom: 1px solid var(--ln); align-items: center; }
+  .b-bar input { flex: 1; direction: ltr; }
+  webview { flex: 1; width: 100%; background: #fff; }
+  .b-note { padding: 4px 12px; color: var(--mu); font-size: .88em; background: var(--bg); border-bottom: 1px solid var(--ln); }
+</style>
+</head>
+<body>
+<div class="b-bar" role="toolbar" aria-label="ניווט">
+  <button id="back" class="icon-btn" aria-label="חזרה">→</button>
+  <button id="fwd" class="icon-btn" aria-label="קדימה">←</button>
+  <button id="reload" class="icon-btn" aria-label="רענון">⟳</button>
+  <label class="sr-only" for="addr">כתובת</label>
+  <input id="addr" class="field" type="url" autocomplete="off">
+  <button id="go" class="btn">מעבר</button>
+</div>
+<div class="b-note" role="note">כל הורדה של TTF, OTF או ZIP מותקנת אוטומטית ונרשמת עם שם האתר.</div>
+<webview id="wv" partition="persist:fontix-browser" allowpopups></webview>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script type="module" src="browser.js"></script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob: https://cdn.jsdelivr.net; img-src 'self' data: blob:; connect-src 'self'">
+<title>Fontix</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main-area">דלג לרשימת הפונטים</a>
+
+<header class="toolbar" role="toolbar" aria-label="סרגל כלים">
+  <div class="brand" aria-hidden="true"><img src="../build/icon.png" alt="" width="26" height="26"><span>Font<b>ix</b></span></div>
+  <label class="sr-only" for="search">חיפוש פונט</label>
+  <input id="search" class="field search" type="search" placeholder="חיפוש לפי שם (Ctrl+F)" autocomplete="off">
+  <label class="sr-only" for="sample">טקסט לדוגמה</label>
+  <input id="sample" class="field sample" type="text" dir="auto" autocomplete="off">
+  <label class="sr-only" for="sample-preset">טקסטים מוכנים</label>
+  <select id="sample-preset" class="field select" title="טקסטים מוכנים"></select>
+  <label class="size-label" for="size"><span class="sr-only">גודל דגימה</span><input id="size" type="range" min="14" max="120" step="1"><output id="size-out" aria-hidden="true"></output></label>
+  <div class="seg" role="group" aria-label="תצוגה">
+    <button id="view-list" class="seg-btn" aria-pressed="true">רשימה</button>
+    <button id="view-grid" class="seg-btn" aria-pressed="false">אריחים</button>
+  </div>
+  <button id="hebrew-only" class="toggle" aria-pressed="false">עברית בלבד</button>
+</header>
+
+<div class="filters" role="group" aria-label="סינון">
+  <label>קטגוריה <select id="f-cat" class="field select"></select></label>
+  <label>שפה <select id="f-lang" class="field select"></select></label>
+  <label>מיון <select id="f-sort" class="field select">
+    <option value="name">שם</option><option value="recent">התקנה אחרונה</option><option value="rating">דירוג</option><option value="styles">מספר משקלים</option>
+  </select></label>
+  <span id="count" class="muted" aria-live="polite"></span>
+  <span class="spacer"></span>
+  <button id="compare-btn" class="btn" disabled>השוואה (0)</button>
+  <button id="install-btn" class="btn">הוספת פונטים</button>
+</div>
+
+<nav class="tabs" role="tablist" aria-label="מסכים">
+  <button role="tab" id="tab-library" aria-selected="true" aria-controls="main-area" data-view="library">הספרייה</button>
+  <button role="tab" id="tab-catalog" aria-selected="false" aria-controls="main-area" data-view="catalog">Google Fonts</button>
+  <button role="tab" id="tab-web" aria-selected="false" aria-controls="main-area" data-view="web">מהרשת</button>
+  <button role="tab" id="tab-identify" aria-selected="false" aria-controls="main-area" data-view="identify">זיהוי מתמונה</button>
+  <button role="tab" id="tab-scan" aria-selected="false" aria-controls="main-area" data-view="scan">סריקת קובץ</button>
+  <button role="tab" id="tab-compare" aria-selected="false" aria-controls="main-area" data-view="compare">השוואה</button>
+  <button role="tab" id="tab-dupes" aria-selected="false" aria-controls="main-area" data-view="dupes">כפילויות</button>
+  <button role="tab" id="tab-settings" aria-selected="false" aria-controls="main-area" data-view="settings">הגדרות</button>
+</nav>
+
+<div class="body">
+  <aside class="panels" aria-label="פאנלים">
+    <section class="panel" aria-labelledby="libs-h">
+      <h2 id="libs-h" class="panel-h">ספריות</h2>
+      <ul id="libs" class="libs" role="listbox" aria-labelledby="libs-h"></ul>
+      <button id="lib-new" class="btn ghost small">+ ספרייה חדשה</button>
+    </section>
+    <section class="panel" id="info" aria-labelledby="info-h">
+      <h2 id="info-h" class="panel-h">מידע</h2>
+      <div id="info-body"><p class="muted">בחר פונט מהרשימה</p></div>
+    </section>
+    <section class="panel" aria-labelledby="cmap-h">
+      <h2 id="cmap-h" class="panel-h">מפת תווים</h2>
+      <div id="cmap" class="cmap"></div>
+    </section>
+  </aside>
+  <main id="main-area" class="main" role="tabpanel" aria-labelledby="tab-library" tabindex="-1"></main>
+</div>
+
+<footer class="status"><span id="status-left"></span><span id="status-right"></span></footer>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="menu-root"></div>
+<div id="print-root" class="print-only"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

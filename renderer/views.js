@@ -1,0 +1,519 @@
+// Secondary screens: Google Fonts, web, identify/similar, file scan, compare, duplicates, settings.
+import { api, h, clear, call, toast, loadFont, loadUrlFont, fontStack, CATEGORIES, copyText, confirmDialog, weightName } from './lib.js';
+import { S, U, setTab, selectFace, toggleCompare, applySettingsClasses, faceMenu, uninstallFaces, effCategory } from './app.js';
+import { similar } from './similar.js';
+
+const CAT_FROM_GF = { 'sans-serif': 'sans', serif: 'serif', display: 'display', handwriting: 'handwriting', monospace: 'monospace' };
+
+function userLibOptions(sel) {
+  sel.append(h('option', { value: '', text: 'בלי ספרייה' }));
+  for (const l of S.libraries) sel.append(h('option', { value: l.id, text: l.name }));
+  if (S.libraries.some((l) => l.id === U.lib)) sel.value = U.lib;
+  return sel;
+}
+
+function progressBar() {
+  const inner = h('div');
+  const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0' }, inner);
+  bar.set = (done, total) => { const p = total ? Math.round((done / total) * 100) : 0; inner.style.width = p + '%'; bar.setAttribute('aria-valuenow', String(p)); };
+  return bar;
+}
+
+function installedFamilyNames() { return new Set(S.families.map((f) => f.name.toLowerCase())); }
+
+// ---------- Google Fonts ----------
+let catalogData = null;
+async function catalogView(main) {
+  clear(main);
+  const v = h('div', { class: 'view' });
+  main.append(v);
+  v.append(h('h2', { text: 'Google Fonts' }), h('p', { class: 'lead', text: 'כל הפונטים החינמיים של Google, דרך הקטלוג של Fontsource. ההתקנה מורידה את הקבצים המלאים מהמאגר הרשמי של Google Fonts. החיפוש, "עברית בלבד" והקטגוריה מסרגל הכלים חלים גם כאן.' }));
+  const libSel = userLibOptions(h('select', { class: 'field select', id: 'gf-lib' }));
+  v.append(h('div', { class: 'line' }, h('label', { for: 'gf-lib', text: 'להוסיף לספרייה:' }), libSel));
+  const status = h('p', { class: 'muted', role: 'status', text: 'טוען קטלוג...' });
+  const ul = h('ul', { class: 'results', 'aria-label': 'משפחות ב-Google Fonts' });
+  v.append(status, ul);
+  try { catalogData = catalogData || await api.call('catalog'); }
+  catch (e) { status.textContent = 'לא ניתן לטעון את הקטלוג. בדוק חיבור לאינטרנט.'; return; }
+  const have = installedFamilyNames();
+  let list = catalogData.filter((c) => c.type === 'google');
+  if (U.hebrewOnly) list = list.filter((c) => c.subsets.includes('hebrew'));
+  if (U.cat) list = list.filter((c) => CAT_FROM_GF[c.category] === U.cat);
+  if (U.search) list = list.filter((c) => c.family.toLowerCase().includes(U.search.toLowerCase()));
+  list.sort((a, b) => (b.subsets.includes('hebrew') - a.subsets.includes('hebrew')) || a.family.localeCompare(b.family));
+  status.textContent = `${list.length} משפחות`;
+  let shown = 0;
+  const more = h('button', { class: 'btn', text: 'הצגת עוד' });
+  const add = () => {
+    for (const c of list.slice(shown, shown + 60)) {
+      const heb = c.subsets.includes('hebrew');
+      const prev = h('div', { class: 'prev', dir: 'auto', 'aria-hidden': 'true', text: heb ? (U.sample || c.family) : (/[֐-׿]/.test(U.sample) ? c.family : U.sample || c.family) });
+      const installed = have.has(c.family.toLowerCase());
+      const btn = h('button', { class: 'btn' + (installed ? '' : ' primary'), text: installed ? 'מותקן' : 'התקנה', disabled: installed, 'aria-label': installed ? `${c.family} כבר מותקן` : `התקנת ${c.family}` });
+      btn.onclick = async () => {
+        btn.disabled = true; btn.textContent = 'מתקין...';
+        try { await call('catalog-install', c, libSel.value || null); btn.textContent = 'מותקן'; }
+        catch (_) { btn.disabled = false; btn.textContent = 'התקנה'; }
+      };
+      ul.insertBefore(h('li', null,
+        h('div', { class: 'grow' }, h('div', null, h('b', { text: c.family }), h('span', { class: 'tag', text: CATEGORIES[CAT_FROM_GF[c.category]] || c.category }), heb ? h('span', { class: 'tag', text: 'עברית' }) : null, h('span', { class: 'tag', text: `${c.weights.length} משקלים` }), c.variable ? h('span', { class: 'tag', text: 'משתנה' }) : null), prev),
+        btn), more.parentNode ? more : null);
+      api.call('catalog-preview-url', c, heb).then((url) => loadUrlFont(c.id + (heb ? '-h' : ''), url)).then((ff) => { prev.style.fontFamily = fontStack(ff); });
+    }
+    shown += 60;
+    if (shown >= list.length) more.remove();
+  };
+  more.onclick = add;
+  ul.append(more);
+  add();
+}
+
+// ---------- From the web ----------
+function webView(main) {
+  clear(main);
+  const v = h('div', { class: 'view' });
+  main.append(v);
+  v.append(h('h2', { text: 'פונטים מהרשת' }), h('p', { class: 'lead', text: 'מדביקים קישור לדף באתר פונטים, ו-Fontix מוצא את קבצי ההורדה שהאתר עצמו מציע (TTF, OTF, ZIP). אפשר גם לגלוש בדפדפן המובנה: כל פונט שמורידים שם מותקן אוטומטית.' }));
+  const url = h('input', { class: 'field', type: 'url', id: 'web-url', placeholder: 'https://', dir: 'ltr' });
+  const err = h('div', { class: 'field-error', role: 'alert' });
+  const scanBtn = h('button', { class: 'btn primary', text: 'סריקה' });
+  const libSel = userLibOptions(h('select', { class: 'field select', id: 'web-lib' }));
+  const out = h('div');
+  v.append(h('div', { class: 'card' },
+    h('label', { for: 'web-url', text: 'קישור לדף' }), h('div', { class: 'line' }, url, scanBtn), err,
+    h('div', { class: 'line' }, h('label', { for: 'web-lib', text: 'להוסיף לספרייה:' }), libSel), out));
+  url.addEventListener('input', () => { err.textContent = ''; });
+  url.addEventListener('keydown', (e) => { if (e.key === 'Enter') scanBtn.click(); });
+  scanBtn.onclick = async () => {
+    const u = url.value.trim();
+    if (!/^https?:\/\/\S+\.\S+/.test(u)) { err.textContent = 'צריך להדביק קישור מלא שמתחיל ב-https://'; url.focus(); return; }
+    clear(out).append(h('p', { class: 'muted', role: 'status', text: 'סורק...' }));
+    let links;
+    try { links = await api.call('scan-page', u); } catch (e) { clear(out).append(h('p', { class: 'field-error', role: 'alert', text: e.message })); return; }
+    clear(out);
+    if (!links.length) {
+      out.append(h('p', { role: 'status', text: 'לא נמצאו קישורי הורדה בדף. נסה לפתוח אותו בדפדפן המובנה וללחוץ שם על כפתור ההורדה.' }),
+        h('button', { class: 'btn', text: 'פתיחה בדפדפן המובנה', onclick: () => call('open-browser', u) }));
+      return;
+    }
+    const ul = h('ul', { class: 'results', 'aria-label': 'קישורי הורדה שנמצאו' });
+    const boxes = [];
+    links.forEach((l, i) => {
+      const cb = h('input', { type: 'checkbox', id: 'wl' + i, checked: l.kind !== 'link' });
+      boxes.push([cb, l]);
+      ul.append(h('li', null, cb, h('label', { for: 'wl' + i, class: 'grow' }, h('b', { text: l.label }), h('div', { class: 'muted', dir: 'ltr', style: { fontSize: '.85em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, text: l.url })), h('span', { class: 'tag', text: l.kind === 'link' ? 'קישור הורדה' : l.kind.toUpperCase() })));
+    });
+    const go = h('button', { class: 'btn primary', text: 'הורדה והתקנה' });
+    const gerr = h('div', { class: 'field-error', role: 'alert' });
+    go.onclick = async () => {
+      const sel = boxes.filter(([cb]) => cb.checked).map(([, l]) => l.url);
+      if (!sel.length) { gerr.textContent = 'צריך לסמן לפחות קישור אחד'; return; }
+      gerr.textContent = ''; go.disabled = true; go.textContent = 'מוריד ומתקין...';
+      try { await call('download-install', sel, u, libSel.value || null); } catch (_) {}
+      go.disabled = false; go.textContent = 'הורדה והתקנה';
+    };
+    out.append(h('p', { role: 'status', text: `נמצאו ${links.length} קישורים` }), ul, gerr, go);
+  };
+
+  v.append(h('div', { class: 'card' },
+    h('h3', { text: 'דפדפן מובנה' }),
+    h('p', { class: 'muted', text: 'גולשים לאתר פונטים כרגיל. הורדה של TTF, OTF או ZIP נקלטת לספרייה עם שם האתר שממנו הגיעה.' }),
+    h('div', { class: 'line' },
+      h('button', { class: 'btn primary', text: 'פתיחת הדפדפן', onclick: () => call('open-browser', url.value.trim() || '') }),
+      ...[['Google Fonts', 'https://fonts.google.com/?subset=hebrew'], ['Fontsource', 'https://fontsource.org/'], ['DaFont', 'https://www.dafont.com/'], ['Font Squirrel', 'https://www.fontsquirrel.com/']]
+        .map(([n, u]) => h('button', { class: 'btn', text: n, onclick: () => call('open-browser', u) })))));
+}
+
+// ---------- Identify from image + similar ----------
+function identifyView(main) {
+  clear(main);
+  const v = h('div', { class: 'view' });
+  main.append(v);
+
+  // similar block
+  if (U.similarTo && S.byId.get(U.similarTo)) {
+    const f = S.byId.get(U.similarTo);
+    const card = h('div', { class: 'card' }, h('h2', { text: `דומים ל-${f.family}` }));
+    const ul = h('ul', { class: 'results', 'aria-label': 'פונטים דומים' });
+    const st = h('p', { class: 'muted', role: 'status', text: 'מחשב...' });
+    card.append(st, ul);
+    v.append(card);
+    similar.similarTo(f.id, 30).then((res) => {
+      st.textContent = res.length ? `${res.length} הכי דומים מהספרייה שלך` : 'עדיין אין מספיק מידע. Fontix מנתח את הפונטים ברקע, נסה שוב עוד רגע.';
+      for (const r of res) ul.append(resultRow(r.fam.rep, r.score, r.fam.name));
+    });
+  }
+
+  v.append(h('h2', { text: 'זיהוי פונט מתמונה' }), h('p', { class: 'lead', text: 'מדביקים צילום מסך (Ctrl+V), גוררים תמונה או פותחים קובץ. מסמנים בעכבר את הטקסט, מקלידים מה כתוב בו, ו-Fontix משווה את הצורה לכל הפונטים בספרייה וב-Google Fonts.' }));
+  const zone = h('div', { class: 'drop-zone', tabindex: '0', role: 'button', 'aria-label': 'אזור להדבקה או גרירה של תמונה. Enter לפתיחת קובץ' }, 'הדבק תמונה, גרור לכאן או לחץ לבחירת קובץ');
+  const stage = h('div');
+  const text = h('input', { class: 'field', id: 'id-text', dir: 'auto', placeholder: 'מה כתוב באזור שסימנת' });
+  const err = h('div', { class: 'field-error', role: 'alert' });
+  const both = h('input', { type: 'checkbox', id: 'id-gf', checked: true });
+  const go = h('button', { class: 'btn primary', text: 'זיהוי' });
+  const prog = progressBar();
+  const status = h('p', { class: 'muted', role: 'status' });
+  const res = h('div');
+  v.append(zone, stage,
+    h('div', { class: 'card' }, h('label', { for: 'id-text', text: 'הטקסט שבתמונה' }), h('div', { class: 'line' }, text, go), err,
+      h('div', { class: 'line' }, both, h('label', { for: 'id-gf', text: 'לחפש גם ב-Google Fonts (דורש אינטרנט)' })), prog, status),
+    res);
+
+  let img = null, sel = null, cnv = null;
+  const show = (dataUrl) => {
+    const im = new Image();
+    im.onload = () => {
+      img = im;
+      cnv = h('canvas', { 'aria-label': 'התמונה. גרור בעכבר כדי לסמן את הטקסט. בלי סימון, כל התמונה נבדקת.' });
+      const maxW = Math.min(im.width, 1100);
+      const scale = maxW / im.width;
+      cnv.width = Math.round(im.width * scale); cnv.height = Math.round(im.height * scale);
+      cnv.getContext('2d').drawImage(im, 0, 0, cnv.width, cnv.height);
+      cnv._scale = scale;
+      const box = h('div', { class: 'ident-sel', style: { display: 'none' } });
+      const wrap = h('div', { class: 'ident-wrap' }, cnv, box);
+      clear(stage).append(wrap, h('p', { class: 'muted', text: 'גרור על התמונה כדי לסמן רק את הכותרת.' }));
+      sel = null;
+      let start = null;
+      const pos = (e) => { const r = cnv.getBoundingClientRect(); return { x: (e.clientX - r.left) * (cnv.width / r.width), y: (e.clientY - r.top) * (cnv.height / r.height) }; };
+      cnv.addEventListener('mousedown', (e) => { start = pos(e); });
+      window.addEventListener('mousemove', (e) => {
+        if (!start) return;
+        const p = pos(e);
+        sel = { x: Math.min(start.x, p.x), y: Math.min(start.y, p.y), w: Math.abs(p.x - start.x), h: Math.abs(p.y - start.y) };
+        const r = cnv.getBoundingClientRect(); const k = r.width / cnv.width;
+        Object.assign(box.style, { display: 'block', left: sel.x * k + 'px', top: sel.y * k + 'px', width: sel.w * k + 'px', height: sel.h * k + 'px' });
+      });
+      window.addEventListener('mouseup', () => { start = null; if (sel && (sel.w < 6 || sel.h < 6)) { sel = null; box.style.display = 'none'; } }, { once: false });
+      text.focus();
+    };
+    im.src = dataUrl;
+  };
+  const openFile = async () => { const d = await call('open-image-dialog'); if (d) show(d); };
+  zone.onclick = openFile;
+  zone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFile(); } });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (e) => {
+    e.preventDefault(); e.stopPropagation(); zone.classList.remove('over');
+    const f = e.dataTransfer.files[0];
+    if (f && f.type.startsWith('image/')) { const r = new FileReader(); r.onload = () => show(r.result); r.readAsDataURL(f); }
+  });
+  const onPaste = async (e) => {
+    if (U.tab !== 'identify') { document.removeEventListener('paste', onPaste); return; }
+    const item = [...(e.clipboardData || {}).items || []].find((i) => i.type.startsWith('image/'));
+    if (item) { e.preventDefault(); const r = new FileReader(); r.onload = () => show(r.result); r.readAsDataURL(item.getAsFile()); return; }
+    if (document.activeElement === text) return;
+    const d = await api.call('clipboard-image'); if (d) show(d);
+  };
+  document.addEventListener('paste', onPaste);
+  text.addEventListener('input', () => { err.textContent = ''; });
+
+  go.onclick = async () => {
+    if (!img) { err.textContent = 'צריך קודם להדביק או לפתוח תמונה'; zone.focus(); return; }
+    const t = text.value.trim();
+    if (!t) { err.textContent = 'צריך להקליד מה כתוב בתמונה'; text.focus(); return; }
+    const crop = document.createElement('canvas');
+    const s = cnv._scale;
+    const r = sel ? { x: sel.x / s, y: sel.y / s, w: sel.w / s, h: sel.h / s } : { x: 0, y: 0, w: img.width, h: img.height };
+    crop.width = Math.max(1, Math.round(r.w)); crop.height = Math.max(1, Math.round(r.h));
+    crop.getContext('2d').drawImage(img, r.x, r.y, r.w, r.h, 0, 0, crop.width, crop.height);
+    go.disabled = true; clear(res);
+    try {
+      status.textContent = 'משווה לספרייה שלך...';
+      const local = await similar.identify(crop, t, (d, n) => { prog.set(d, n); });
+      prog.set(1, 1);
+      const card = h('div', { class: 'card' }, h('h3', { text: 'מהספרייה שלך' }));
+      const ul = h('ul', { class: 'results' });
+      for (const x of local) ul.append(resultRow(x.face, x.score, x.fam.name, t));
+      if (!local.length) card.append(h('p', { class: 'muted', text: 'לא נמצאו פונטים מתאימים' }));
+      card.append(ul); res.append(card);
+      if (both.checked) {
+        status.textContent = 'משווה ל-Google Fonts...';
+        try {
+          catalogData = catalogData || await api.call('catalog');
+          const gf = await similar.identifyCatalog(crop, t, catalogData, (item, heb) => api.call('catalog-preview-url', item, heb), (d, n) => prog.set(d, n));
+          const c2 = h('div', { class: 'card' }, h('h3', { text: 'מ-Google Fonts' }));
+          const ul2 = h('ul', { class: 'results' });
+          const have = installedFamilyNames();
+          for (const x of gf) {
+            const installed = have.has(x.item.family.toLowerCase());
+            const b = h('button', { class: 'btn' + (installed ? '' : ' primary'), text: installed ? 'מותקן' : 'התקנה', disabled: installed });
+            b.onclick = async () => { b.disabled = true; b.textContent = 'מתקין...'; try { await call('catalog-install', x.item, null); b.textContent = 'מותקן'; } catch (_) { b.disabled = false; b.textContent = 'התקנה'; } };
+            ul2.append(h('li', null, h('span', { class: 'tag', text: Math.round(x.score * 100) + '%' }),
+              h('div', { class: 'grow' }, h('b', { text: x.item.family }), h('div', { class: 'prev', dir: 'auto', style: { fontFamily: fontStack(x.fam) }, text: t })), b));
+          }
+          c2.append(ul2); res.append(c2);
+        } catch (e) { res.append(h('p', { class: 'field-error', text: 'החיפוש ב-Google Fonts נכשל: ' + e.message })); }
+      }
+      status.textContent = 'הזיהוי הסתיים';
+    } catch (e) { err.textContent = e.message; status.textContent = ''; }
+    go.disabled = false;
+  };
+}
+
+function resultRow(face, score, title, text) {
+  const prev = h('div', { class: 'prev', dir: 'auto', 'aria-hidden': 'true', text: text || U.sample || title });
+  loadFont(face).then((ff) => { prev.style.fontFamily = fontStack(ff); });
+  const li = h('li', { tabindex: '0', 'aria-label': `${title}, התאמה ${Math.round(score * 100)} אחוז` },
+    h('span', { class: 'tag', text: Math.round(score * 100) + '%' }),
+    h('div', { class: 'grow' }, h('b', { text: title }), prev),
+    h('button', { class: 'btn small', text: 'העתקת שם', onclick: (e) => { e.stopPropagation(); copyText(face.fullName, face.id); } }),
+    h('button', { class: 'btn small', text: 'פתיחה', onclick: () => { setTab('library'); selectFace(face.id); } }));
+  li.addEventListener('contextmenu', (e) => { e.preventDefault(); faceMenu(e, face); });
+  return li;
+}
+
+// ---------- scan project file ----------
+function scanView(main) {
+  clear(main);
+  const v = h('div', { class: 'view' });
+  main.append(v);
+  v.append(h('h2', { text: 'סריקת קובץ' }), h('p', { class: 'lead', text: 'גוררים קובץ ASS, Word, Photoshop, Premiere או InDesign (IDML) ומקבלים את רשימת הפונטים שבו. פונטים חסרים מסומנים, ואפשר לחפש ולהתקין אותם מ-Google Fonts.' }));
+  const zone = h('div', { class: 'drop-zone', tabindex: '0', role: 'button', 'aria-label': 'גרור קובץ לכאן או לחץ לבחירה' }, 'גרור קובץ לכאן או לחץ לבחירה');
+  const out = h('div');
+  v.append(zone, out);
+  const showResult = (r) => {
+    if (!r) return;
+    clear(out);
+    const found = r.items.filter((x) => x.found);
+    const missing = r.items.filter((x) => !x.found);
+    out.append(h('h3', { text: `${r.file} (${r.kind})` }),
+      h('p', { role: 'status', text: r.items.length ? `${r.items.length} פונטים: ${found.length} מותקנים, ${missing.length} חסרים` : 'לא נמצאו פונטים בקובץ' }));
+    const ul = h('ul', { class: 'results' });
+    for (const it of r.items) {
+      const li = h('li', null,
+        h('span', { class: 'tag' + (it.found ? '' : ' warn'), text: it.found ? '✓ מותקן' : '✗ חסר' }),
+        h('div', { class: 'grow' }, h('b', { text: it.name })));
+      if (it.found) {
+        const f = S.byId.get(it.fontIds[0]);
+        if (f) li.append(h('button', { class: 'btn small', text: 'העתקת שם', onclick: () => copyText(f.fullName, f.id) }), h('button', { class: 'btn small', text: 'פתיחה', onclick: () => { setTab('library'); selectFace(f.id); } }));
+      } else {
+        const b = h('button', { class: 'btn small', text: 'חיפוש ב-Google Fonts' });
+        b.onclick = async () => {
+          catalogData = catalogData || await api.call('catalog');
+          const base = it.name.replace(/[-_ ]?(Regular|Bold|Light|Medium|Black|Italic|SemiBold|ExtraBold|Thin|Heavy)$/i, '').replace(/([a-z])([A-Z])/g, '$1 $2').trim().toLowerCase();
+          const m = catalogData.find((c) => c.family.toLowerCase() === base || c.family.toLowerCase().replace(/ /g, '') === base.replace(/ /g, ''));
+          if (!m) { toast(`${it.name} לא נמצא ב-Google Fonts`, 'warn'); return; }
+          b.disabled = true; b.textContent = `מתקין ${m.family}...`;
+          try { await call('catalog-install', m, null); b.textContent = 'הותקן'; } catch (_) { b.disabled = false; b.textContent = 'חיפוש ב-Google Fonts'; }
+        };
+        li.append(b);
+      }
+      ul.append(li);
+    }
+    out.append(ul);
+    const ids = found.flatMap((x) => x.fontIds);
+    if (ids.length) {
+      const allFaces = [...new Set(ids.flatMap((id) => { const f = S.byId.get(id); const fam = f && S.famByKey.get((f.family || f.fullName).toLowerCase()); return fam ? fam.faces.map((x) => x.id) : [id]; }))];
+      out.append(h('div', { class: 'line' },
+        h('button', { class: 'btn primary', text: 'אריזת הפונטים ל-ZIP', onclick: () => call('pack-zip', allFaces, r.file.replace(/\.[^.]+$/, '') + ' - fonts') }),
+        h('button', { class: 'btn', text: 'שמירה כספרייה חדשה', onclick: async () => { const id = await call('library-create', r.file.replace(/\.[^.]+$/, '')); await call('library-add', id, allFaces); toast('נוצרה ספרייה חדשה', 'ok'); } })));
+    }
+  };
+  const pick = async () => showResult(await call('scan-project-dialog'));
+  zone.onclick = pick;
+  zone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', async (e) => {
+    e.preventDefault(); e.stopPropagation(); zone.classList.remove('over');
+    const f = e.dataTransfer.files[0];
+    if (f) showResult(await call('scan-project', api.pathForFile(f)));
+  });
+  // whole-view drop also scans
+  v.addEventListener('drop', async (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) showResult(await call('scan-project', api.pathForFile(f))); });
+  v.addEventListener('dragover', (e) => e.preventDefault());
+}
+
+// ---------- compare ----------
+function compareView(main) {
+  clear(main);
+  const v = h('div', { class: 'view' });
+  main.append(v);
+  const ids = [...U.compare].filter((id) => S.byId.has(id));
+  v.append(h('h2', { text: 'השוואה' }));
+  if (!ids.length) { v.append(h('p', { class: 'lead', text: 'אין פונטים בהשוואה. ברשימה: רווח או לחיצה כפולה מוסיפים פונט, או כפתור ⇆.' })); return; }
+  const txt = h('textarea', { class: 'field', id: 'cmp-text', dir: 'auto', 'aria-label': 'טקסט להשוואה' });
+  txt.value = U.sample;
+  const size = h('input', { type: 'range', min: '16', max: '160', value: String(Math.max(U.size, 48)), id: 'cmp-size', 'aria-label': 'גודל בהשוואה' });
+  v.append(h('div', { class: 'line' }, txt), h('div', { class: 'line' }, h('label', { for: 'cmp-size', text: 'גודל' }), size,
+    h('button', { class: 'btn', text: 'ייצוא לתמונה', onclick: () => exportImage(ids.map((id) => S.byId.get(id)), txt.value, +size.value) }),
+    h('button', { class: 'btn', text: 'הדפסה', onclick: () => printSpec(ids.map((id) => S.byId.get(id)), txt.value) }),
+    h('button', { class: 'btn', text: 'אריזה ל-ZIP', onclick: () => call('pack-zip', ids, 'compare') }),
+    h('button', { class: 'btn ghost', text: 'ניקוי', onclick: () => { U.compare.clear(); compareView(main); document.getElementById('compare-btn').textContent = 'השוואה (0)'; } })));
+  const items = [];
+  for (const id of ids) {
+    const f = S.byId.get(id);
+    const prev = h('div', { class: 'prev', dir: 'auto' });
+    items.push(prev);
+    loadFont(f).then((ff) => { prev.style.fontFamily = fontStack(ff); });
+    const it = h('section', { class: 'cmp-item', 'aria-label': f.fullName },
+      h('div', { class: 'cmp-head' }, h('span', null, h('b', { text: f.fullName }), ' · ', CATEGORIES[effCategory(f)] || ''),
+        h('span', null,
+          h('button', { class: 'btn small', text: 'העתקת שם', onclick: () => copyText(f.fullName, f.id) }), ' ',
+          h('button', { class: 'btn small ghost', 'aria-label': `הסרת ${f.fullName} מההשוואה`, text: 'הסרה', onclick: () => toggleCompare(f.id) }))),
+      prev);
+    it.addEventListener('contextmenu', (e) => { e.preventDefault(); faceMenu(e, f); });
+    v.append(it);
+  }
+  const upd = () => { for (const p of items) { p.textContent = txt.value || 'אבג'; p.style.fontSize = size.value + 'px'; p.style.whiteSpace = 'pre-wrap'; } };
+  txt.addEventListener('input', upd); size.addEventListener('input', upd);
+  upd();
+}
+
+// ---------- duplicates ----------
+async function dupesView(main) {
+  clear(main);
+  const v = h('div', { class: 'view' });
+  main.append(v);
+  v.append(h('h2', { text: 'כפילויות' }), h('p', { class: 'lead', text: 'פונטים שמותקנים יותר מפעם אחת: אותו קובץ בדיוק, או אותו פונט באותה גרסה בשמות קבצים שונים.' }));
+  const st = h('p', { class: 'muted', role: 'status', text: 'בודק...' });
+  v.append(st);
+  let groups;
+  try { groups = await api.call('duplicates'); } catch (e) { st.textContent = e.message; return; }
+  st.textContent = groups.length ? `נמצאו ${groups.length} קבוצות של כפילויות` : 'לא נמצאו כפילויות';
+  for (const g of groups) {
+    const card = h('div', { class: 'card' }, h('h3', { text: g[0].fullName }));
+    const ul = h('ul', { class: 'results' });
+    for (const f of g) {
+      ul.append(h('li', null,
+        h('div', { class: 'grow' }, h('div', { dir: 'ltr', style: { textAlign: 'right' }, text: f.file }), h('div', { class: 'muted', text: `${Math.round(f.size / 1024)} KB · ${f.version || ''}${f.system ? ' · מערכת' : ''}` })),
+        f.system ? h('span', { class: 'tag', text: 'מערכת' }) : h('button', { class: 'btn small danger', text: 'הסרת העותק', onclick: async () => {
+          if (await confirmDialog(`להסיר את העותק ${f.file}? גיבוי יישמר.`, 'הסרה')) { await call('uninstall', [f.id]); dupesView(main); }
+        } })));
+    }
+    card.append(ul); v.append(card);
+  }
+}
+
+// ---------- settings ----------
+function settingsView(main) {
+  clear(main);
+  const s = S.settings;
+  const v = h('div', { class: 'view' });
+  main.append(v);
+  v.append(h('h2', { text: 'הגדרות' }));
+  const set = (patch) => api.call('set-settings', patch).then(() => { Object.assign(S.settings, patch); applySettingsClasses(); });
+
+  const scale = h('select', { class: 'field select', id: 's-scale' }, ...[1, 1.15, 1.3, 1.5, 1.75, 2].map((x) => h('option', { value: String(x), text: Math.round(x * 100) + '%' })));
+  scale.value = String(s.uiScale || 1);
+  scale.onchange = () => set({ uiScale: +scale.value });
+  const hc = h('input', { type: 'checkbox', id: 's-hc', checked: !!s.highContrast });
+  hc.onchange = () => set({ highContrast: hc.checked });
+  const rm = h('input', { type: 'checkbox', id: 's-rm', checked: !!s.reducedMotion });
+  rm.onchange = () => set({ reducedMotion: rm.checked });
+  const hk = h('input', { class: 'field', id: 's-hk', value: s.hotkey || 'Ctrl+Alt+F', dir: 'ltr' });
+  const hkErr = h('div', { class: 'field-error', role: 'alert' });
+  hk.onchange = () => {
+    const val = hk.value.trim();
+    if (!/^((Ctrl|Alt|Shift|Super)\+)+[A-Z0-9]$|^((Ctrl|Alt|Shift)\+)+F\d{1,2}$/i.test(val)) { hkErr.textContent = 'פורמט: Ctrl+Alt+F'; return; }
+    hkErr.textContent = ''; set({ hotkey: val });
+  };
+  hk.oninput = () => { hkErr.textContent = ''; };
+
+  const customs = h('ul', { class: 'results', 'aria-label': 'טקסטים שלי' });
+  const newSample = h('input', { class: 'field', id: 's-new', dir: 'auto', placeholder: 'טקסט דוגמה חדש' });
+  const sErr = h('div', { class: 'field-error', role: 'alert' });
+  const drawCustoms = () => {
+    clear(customs);
+    for (const t of S.settings.customSamples || []) customs.append(h('li', null, h('span', { class: 'grow', dir: 'auto', text: t }),
+      h('button', { class: 'btn small ghost', 'aria-label': `מחיקת הטקסט ${t}`, text: 'מחיקה', onclick: () => { set({ customSamples: S.settings.customSamples.filter((x) => x !== t) }).then(drawCustoms); } })));
+  };
+  drawCustoms();
+  const addSample = h('button', { class: 'btn', text: 'הוספה', onclick: () => {
+    const t = newSample.value.trim();
+    if (!t) { sErr.textContent = 'צריך להקליד טקסט'; newSample.focus(); return; }
+    set({ customSamples: [...(S.settings.customSamples || []), t] }).then(() => { newSample.value = ''; drawCustoms(); });
+  } });
+  newSample.oninput = () => { sErr.textContent = ''; };
+
+  v.append(h('div', { class: 'card' }, h('h3', { text: 'תצוגה ונגישות' }), h('div', { class: 'settings-grid' },
+    h('label', { for: 's-scale', text: 'גודל טקסט בממשק' }), scale,
+    h('label', { for: 's-hc', text: 'ניגודיות גבוהה' }), hc,
+    h('label', { for: 's-rm', text: 'בלי אנימציות' }), rm,
+    h('label', { for: 's-hk', text: 'קיצור לחיפוש מהיר' }), h('div', null, hk, hkErr),
+    h('div', { class: 'hint', text: 'פותח חלון חיפוש קטן מעל כל תוכנה. Enter מעתיק את השם המלא.' }))));
+
+  v.append(h('div', { class: 'card' }, h('h3', { text: 'טקסטים לדוגמה שלי' }), customs, h('div', { class: 'line' }, newSample, addSample), sErr));
+
+  // Drive
+  const cid = h('input', { class: 'field', id: 's-cid', dir: 'ltr', value: s.driveClientId || '' });
+  const csec = h('input', { class: 'field', id: 's-csec', type: 'password', dir: 'ltr', value: s.driveClientSecret || '' });
+  cid.onchange = () => set({ driveClientId: cid.value.trim() });
+  csec.onchange = () => set({ driveClientSecret: csec.value.trim() });
+  const auto = h('input', { type: 'checkbox', id: 's-auto', checked: s.driveAutoBackup !== false });
+  auto.onchange = () => set({ driveAutoBackup: auto.checked });
+  const dst = h('p', { role: 'status', class: 'muted', text: s.driveConnected ? `מחובר. גיבוי אחרון: ${s.lastBackup ? new Date(s.lastBackup).toLocaleString('he-IL') : 'עדיין לא'}` : 'לא מחובר' });
+  const btns = h('div', { class: 'line' });
+  if (s.driveConnected) {
+    btns.append(
+      h('button', { class: 'btn primary', text: 'גיבוי עכשיו', onclick: async () => { const t = await call('drive-backup'); dst.textContent = `גיבוי אחרון: ${new Date(t).toLocaleString('he-IL')}`; toast('הגיבוי הועלה ל-Drive', 'ok'); } }),
+      h('button', { class: 'btn', text: 'שחזור מהגיבוי', onclick: async () => { if (await confirmDialog('לשחזר ספריות, מועדפים, הערות ודירוגים מהגיבוי? המצב הנוכחי יוחלף.', 'שחזור')) { await call('drive-restore'); toast('השחזור הושלם', 'ok'); } } }),
+      h('button', { class: 'btn ghost', text: 'ניתוק', onclick: async () => { await call('drive-signout'); S.settings.driveConnected = false; settingsView(main); } }));
+  } else {
+    btns.append(h('button', { class: 'btn primary', text: 'התחברות ל-Google Drive', onclick: async () => { dst.textContent = 'נפתח דפדפן להתחברות...'; try { await call('drive-signin'); toast('מחובר ל-Google Drive', 'ok'); S.settings.driveConnected = true; settingsView(main); } catch (_) { dst.textContent = 'לא מחובר'; } } }));
+  }
+  v.append(h('div', { class: 'card' }, h('h3', { text: 'גיבוי ל-Google Drive' }),
+    h('p', { class: 'muted', text: 'מגבה ספריות, מועדפים, הערות, דירוגים וסיווגים לתיקייה מוסתרת ב-Drive שרק Fontix רואה. הפונטים עצמם לא מועלים.' }),
+    h('div', { class: 'settings-grid' },
+      h('label', { for: 's-cid', text: 'Client ID' }), cid,
+      h('label', { for: 's-csec', text: 'Client Secret' }), csec,
+      h('label', { for: 's-auto', text: 'גיבוי אוטומטי אחרי שינויים' }), auto),
+    dst, btns));
+
+  v.append(h('div', { class: 'card' }, h('h3', { text: 'ספרייה משותפת' }),
+    h('p', { class: 'muted', text: 'Fontix שומר את הספרייה בקובץ JSON ש-Retitle, ComicLens ו-SubKit יכולים לקרוא: פונטים, שמות בכל הפורמטים, נתיבים, קטגוריות, ספריות ומועדפים.' }),
+    h('div', { class: 'line' }, h('button', { class: 'btn', text: 'פתיחת התיקייה', onclick: () => call('open-shared-folder') }))));
+
+  v.append(h('div', { class: 'card' }, h('h3', { text: 'תחזוקה' }), h('div', { class: 'line' },
+    h('button', { class: 'btn', text: 'סריקה מחדש של הפונטים המותקנים', onclick: () => call('reindex') }),
+    h('button', { class: 'btn', text: 'ניתוח דמיון מחדש', onclick: () => { toast('מנתח פונטים ברקע'); similar.build(); } }),
+    h('button', { class: 'btn', text: 'תיקיית פונטים שהוסרו', onclick: () => call('open-backup-folder') })),
+    h('p', { class: 'muted', text: `Fontix ${S.version || ''}` })));
+}
+
+// ---------- export / print ----------
+export async function exportImage(faces, text, size) {
+  text = text || U.sample || 'אבג';
+  size = size || Math.max(U.size, 48);
+  const fams = await Promise.all(faces.map((f) => loadFont(f)));
+  const lines = text.split('\n');
+  const pad = 40, labelH = 26, lineH = size * 1.35;
+  const blockH = labelH + lines.length * lineH + 24;
+  const c = document.createElement('canvas');
+  const m = c.getContext('2d');
+  let maxW = 600;
+  faces.forEach((f, i) => { m.font = `${size}px ${fontStack(fams[i])}`; for (const l of lines) maxW = Math.max(maxW, m.measureText(l).width); });
+  c.width = Math.min(6000, Math.ceil(maxW + pad * 2)); c.height = Math.min(16000, Math.ceil(pad * 2 + blockH * faces.length));
+  m.fillStyle = '#ffffff'; m.fillRect(0, 0, c.width, c.height);
+  m.direction = 'rtl'; m.textAlign = 'right';
+  faces.forEach((f, i) => {
+    const y0 = pad + i * blockH;
+    m.fillStyle = '#666'; m.font = '15px "Segoe UI"'; m.fillText(f.fullName, c.width - pad, y0 + 16);
+    m.fillStyle = '#111'; m.font = `${size}px ${fontStack(fams[i])}`;
+    lines.forEach((l, j) => { m.direction = /[֐-׿]/.test(l) ? 'rtl' : 'ltr'; m.textAlign = m.direction === 'rtl' ? 'right' : 'left'; m.fillText(l, m.direction === 'rtl' ? c.width - pad : pad, y0 + labelH + (j + 0.85) * lineH); });
+  });
+  await call('save-png', c.toDataURL('image/png'), faces.length === 1 ? faces[0].family : 'fontix');
+}
+
+export async function printSpec(faces, text) {
+  const root = clear(document.getElementById('print-root'));
+  const fams = await Promise.all(faces.map((f) => loadFont(f)));
+  faces.forEach((f, i) => root.append(h('div', { class: 'spec' }, h('div', { class: 'n', text: f.fullName }),
+    h('div', { dir: 'auto', style: { fontFamily: fontStack(fams[i]), fontSize: '36px', whiteSpace: 'pre-wrap' }, text: text || U.sample }),
+    h('div', { dir: 'auto', style: { fontFamily: fontStack(fams[i]), fontSize: '16px' }, text: 'אבגדהוזחטיכלמנסעפצקרשת ךםןףץ 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz' }))));
+  await call('print');
+}
+
+export const views = {
+  library: () => {},
+  catalog: catalogView,
+  web: webView,
+  identify: identifyView,
+  scan: scanView,
+  compare: compareView,
+  dupes: dupesView,
+  settings: settingsView,
+  exportImage
+};
