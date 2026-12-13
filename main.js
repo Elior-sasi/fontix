@@ -28,6 +28,7 @@ const P = {
   db: path.join(USER, 'fontix-db.json'),
   vectors: path.join(USER, 'vectors.json'),
   backup: path.join(USER, 'removed-fonts'),
+  vault: path.join(USER, 'vault'),
   staging: path.join(USER, 'downloads'),
   catalog: path.join(USER, 'cache', 'fontsource.json'),
   auth: path.join(USER, 'drive-auth.bin'),
@@ -38,6 +39,8 @@ const db = new Store(P.db, DEFAULT_DB);
 db.data.settings = { ...DEFAULT_DB.settings, ...db.data.settings };
 if ((db.data.version || 1) < 2) { db.data.fonts = {}; db.data.version = 2; }
 db.data.watchSeen = db.data.watchSeen || [];
+for (const k of ['tags', 'usage', 'vault']) db.data[k] = db.data[k] || {};
+db.data.smartLibs = db.data.smartLibs || [];
 const vec = new Store(P.vectors, { v: {} });
 
 let mainWin = null;
@@ -55,7 +58,23 @@ function effectiveCategory(f) {
 }
 
 function publicFonts() {
-  return Object.values(db.data.fonts).map((f) => ({ ...f, category: effectiveCategory(f), autoCategory: f.category }));
+  const live = Object.values(db.data.fonts).map((f) => ({ ...f, category: effectiveCategory(f), autoCategory: f.category }));
+  const off = Object.values(db.data.vault).map((f) => ({ ...f, inactive: true, category: effectiveCategory(f), autoCategory: f.category }));
+  return live.concat(off);
+}
+
+// Moves every reference from old font ids to new ones (after reinstalling from the vault).
+function remapIds(map) {
+  const d = db.data;
+  const m = (id) => map[id] || id;
+  for (const l of d.libraries) l.fontIds = [...new Set(l.fontIds.map(m))];
+  d.favorites = [...new Set(d.favorites.map(m))];
+  for (const key of ['notes', 'ratings', 'categoryOverrides', 'sources', 'tags', 'usage']) {
+    for (const [oldId, newId] of Object.entries(map)) {
+      if (d[key][oldId] !== undefined) { d[key][newId] = d[key][oldId]; delete d[key][oldId]; }
+    }
+  }
+  d.recents = d.recents.map((r) => ({ ...r, id: m(r.id) }));
 }
 
 function state() {
@@ -68,6 +87,9 @@ function state() {
     ratings: d.ratings,
     recents: d.recents,
     sources: d.sources,
+    tags: d.tags,
+    smartLibs: d.smartLibs,
+    usage: d.usage,
     settings: { ...d.settings, driveConnected: fs.existsSync(P.auth) },
     indexing,
     platform: process.platform,
@@ -372,7 +394,7 @@ async function restoreBackup() {
 
 // ---------- IPC ----------
 function fontById(id) {
-  const f = db.data.fonts[id];
+  const f = db.data.fonts[id] || db.data.vault[id];
   if (!f) throw new Error('הפונט לא נמצא');
   return f;
 }
@@ -513,6 +535,138 @@ const handlers = {
     return installPaths(files, { source: { site, url: pageUrl }, libraryId });
   },
   'open-browser': (url) => openBrowser(url),
+  'glyph-info': (id, code) => {
+    const f = fontById(id);
+    let font = require('fontkit').openSync(f.file);
+    if (font.fonts) font = font.fonts[f.index || 0];
+    const g = font.glyphForCodePoint(code);
+    const bb = g.bbox;
+    return {
+      unitsPerEm: font.unitsPerEm, ascent: font.ascent, descent: font.descent,
+      capHeight: font.capHeight, xHeight: font.xHeight,
+      advance: g.advanceWidth, name: g.name, id: g.id,
+      bbox: { minX: bb.minX, minY: bb.minY, maxX: bb.maxX, maxY: bb.maxY },
+      path: g.path.toSVG()
+    };
+  },
+  'set-tags': (ids, tags) => {
+    const clean = [...new Set((tags || []).map((t) => String(t).trim()).filter(Boolean))];
+    for (const id of ids) { if (clean.length) db.data.tags[id] = clean; else delete db.data.tags[id]; }
+    changed();
+  },
+  'smart-save': (lib) => {
+    const list = db.data.smartLibs;
+    if (!lib.id) lib.id = 'smart-' + crypto.randomBytes(4).toString('hex');
+    const i = list.findIndex((x) => x.id === lib.id);
+    if (i >= 0) list[i] = lib; else list.push(lib);
+    changed();
+    return lib.id;
+  },
+  'smart-delete': (id) => { db.data.smartLibs = db.data.smartLibs.filter((x) => x.id !== id); changed(); },
+  // Switch a library off: its fonts leave Windows and wait in Fontix's vault. On: they return.
+  'library-toggle': async (libId, on) => {
+    const lib = db.data.libraries.find((l) => l.id === libId);
+    if (!lib) throw new Error('הספרייה לא נמצאה');
+    if (!on) {
+      const otherActive = new Set(db.data.libraries.filter((l) => l.id !== libId && !l.disabled).flatMap((l) => l.fontIds));
+      const files = new Map();
+      let skippedSystem = 0, shared = 0;
+      for (const id of lib.fontIds) {
+        const f = db.data.fonts[id];
+        if (!f) continue;
+        if (f.system) { skippedSystem++; continue; }
+        if (otherActive.has(id)) { shared++; continue; }
+        if (!files.has(f.file)) files.set(f.file, []);
+        files.get(f.file).push(f);
+      }
+      for (const [file, faces] of files) {
+        try {
+          const { backup } = await installer.uninstallFile(file, P.vault);
+          for (const f of faces) { db.data.vault[f.id] = { ...f, file: backup, origFile: file }; delete db.data.fonts[f.id]; }
+        } catch (e) { toast(`${faces[0].fullName}: ${e.message}`, 'warn'); }
+      }
+      lib.disabled = true;
+      changed();
+      const notes = [];
+      if (skippedSystem) notes.push(`${skippedSystem} פונטי מערכת נשארו`);
+      if (shared) notes.push(`${shared} נשארו כי הם גם בספרייה פעילה אחרת`);
+      toast(`הספרייה "${lib.name}" כובתה: ${files.size} קבצים הוצאו מ-Windows` + (notes.length ? ` (${notes.join(', ')})` : ''), 'ok');
+    } else {
+      const byFile = new Map();
+      for (const id of lib.fontIds) { const v = db.data.vault[id]; if (v) { if (!byFile.has(v.file)) byFile.set(v.file, []); byFile.get(v.file).push(v); } }
+      const map = {};
+      const targets = [];
+      for (const [vfile, faces] of byFile) {
+        try {
+          const parsed = fonts.parseFile(vfile);
+          const { target } = await installer.installFile(vfile, parsed);
+          targets.push(target);
+          for (const nf of fonts.parseFile(target, { system: false })) {
+            const old = faces.find((x) => x.index === nf.index) || faces[0];
+            if (old.hintCategory) nf.hintCategory = old.hintCategory;
+            db.data.fonts[nf.id] = nf;
+            map[old.id] = nf.id;
+          }
+          for (const f of faces) delete db.data.vault[f.id];
+          fs.rmSync(vfile, { force: true });
+        } catch (e) { toast(`${faces[0].fullName}: ${e.message}`, 'warn'); }
+      }
+      if (targets.length) await installer.notifyFonts(targets, []).catch(() => {});
+      remapIds(map);
+      lib.disabled = false;
+      changed();
+      toast(`הספרייה "${lib.name}" הופעלה: ${targets.length} קבצים חזרו ל-Windows`, 'ok');
+    }
+  },
+  'health-check': async () => {
+    const out = { broken: [], badNames: [], missingReg: [], conflicts: [] };
+    const dirs = [installer.systemFontDir(), installer.userFontDir()];
+    for (const d of dirs) for (const f of fonts.listFontFiles(d, false)) {
+      if (!fonts.parseFile(f).length) out.broken.push({ file: f, system: d === dirs[0] });
+    }
+    for (const f of Object.values(db.data.fonts)) {
+      if (!f.family || /^(false|null|undefined)$/i.test(f.family) || !f.postscript) out.badNames.push({ id: f.id, fullName: f.fullName || f.file, file: f.file, system: f.system });
+    }
+    const reg = await installer.listUserRegistry();
+    for (const [p, name] of Object.entries(reg)) {
+      if (/^[a-z]:\\/i.test(p) && !fs.existsSync(p)) out.missingReg.push({ name, path: p });
+    }
+    const byName = new Map();
+    for (const f of Object.values(db.data.fonts)) {
+      const k = (f.fullName || '').toLowerCase();
+      if (!k) continue;
+      if (!byName.has(k)) byName.set(k, []);
+      byName.get(k).push(f);
+    }
+    for (const list of byName.values()) {
+      const vers = new Set(list.map((f) => f.version));
+      if (list.length > 1 && vers.size > 1) out.conflicts.push(list.map((f) => ({ id: f.id, fullName: f.fullName, file: f.file, version: f.version, system: f.system })));
+    }
+    return out;
+  },
+  'health-fix-reg': async (name) => {
+    if (process.platform !== 'win32') throw new Error('זמין רק ב-Windows');
+    await new Promise((res, rej) => require('child_process').execFile('reg.exe', ['delete', 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts', '/v', name, '/f'], { windowsHide: true }, (e) => (e ? rej(e) : res())));
+    toast('הרישום השבור נמחק', 'ok');
+  },
+  'health-remove-file': async (file) => {
+    const f = Object.values(db.data.fonts).find((x) => x.file === file);
+    if (f) return handlers['uninstall']([f.id]);
+    if (file.toLowerCase().startsWith(installer.systemFontDir().toLowerCase())) throw new Error('קובץ מערכת. Fontix לא מוחק אותו.');
+    fs.mkdirSync(P.backup, { recursive: true });
+    fs.copyFileSync(file, path.join(P.backup, path.basename(file)));
+    fs.rmSync(file, { force: true });
+    toast('הקובץ הפגום הוסר. עותק נשמר בגיבוי.', 'ok');
+  },
+  'save-pdf': async (e, suggested) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showSaveDialog(win, { title: 'שמירת קטלוג PDF', defaultPath: (suggested || 'Fontix catalog') + '.pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    if (r.canceled) return null;
+    const pdf = await win.webContents.printToPDF({ printBackground: true, pageSize: 'A4', margins: { marginType: 'default' } });
+    fs.writeFileSync(r.filePath, pdf);
+    shell.openPath(r.filePath);
+    return r.filePath;
+  },
   'fetch-font': async (url, referer) => {
     if (url.startsWith('data:')) return Buffer.from(url.split(',')[1] || '', 'base64');
     const res = await net.fetch(url, { headers: referer ? { Referer: referer } : {} });
@@ -603,7 +757,15 @@ const handlers = {
     const all = publicFonts();
     const known = [...new Set(all.flatMap((f) => [f.family, f.fullName, f.postscript]).filter(Boolean))];
     const res = scanner.scanFile(file, known);
-    return { file: path.basename(file), kind: res.kind, items: scanner.matchNames(res.names, all) };
+    const items = scanner.matchNames(res.names, all);
+    const stamp = { file, kind: res.kind, at: Date.now() };
+    for (const it of items) for (const id of it.fontIds) {
+      const u = (db.data.usage[id] || []).filter((x) => x.file !== file);
+      u.unshift(stamp);
+      db.data.usage[id] = u.slice(0, 30);
+    }
+    changed();
+    return { file: path.basename(file), kind: res.kind, items };
   },
   'pack-zip': async (ids, suggested) => {
     const list = ids.map((id) => db.data.fonts[id]).filter(Boolean);
@@ -669,7 +831,7 @@ const handlers = {
 
 for (const [name, fn] of Object.entries(handlers)) {
   ipcMain.handle(name, async (e, ...args) => {
-    try { return { ok: true, value: await (name === 'print' ? fn(e) : fn(...args)) }; }
+    try { return { ok: true, value: await (name === 'print' || name === 'save-pdf' ? fn(e, ...args) : fn(...args)) }; }
     catch (err) { return { ok: false, error: err.message || String(err) }; }
   });
 }
@@ -737,13 +899,13 @@ function createTray() {
 function devShots(win) {
   win.webContents.on('console-message', (_e, level, msg, line, src) => { if (level >= 2) console.log('[renderer]', msg, src + ':' + line); });
   const dir = process.env.FONTIX_SHOT;
-  const steps = (process.env.FONTIX_STEPS || 'library').split(',');
+  const steps = (process.env.FONTIX_STEPS || 'library').split(';;');
   win.webContents.once('did-finish-load', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await wait(9000);
     for (const st of steps) {
       const [tab, js] = st.split('|');
-      await win.webContents.executeJavaScript(`document.querySelector('[data-view="${tab}"]').click(); ${js ? decodeURIComponent(js) : ''}`).catch((e) => console.log('step', e.message));
+      await win.webContents.executeJavaScript(`document.querySelector('[data-view="${tab}"]').click(); ${js ? '{' + decodeURIComponent(js) + '}' : ''}`).catch((e) => console.log('step', e.message));
       await wait(+process.env.FONTIX_WAIT || 3500);
       const img = await win.webContents.capturePage();
       fs.writeFileSync(path.join(dir, tab + '.png'), img.toPNG());

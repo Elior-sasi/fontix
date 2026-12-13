@@ -5,7 +5,7 @@ import { similar } from './similar.js';
 // ---------- state ----------
 export const S = { fonts: [], byId: new Map(), families: [], famByKey: new Map(), libraries: [], favorites: [], notes: {}, ratings: {}, recents: [], sources: {}, settings: {}, indexing: false };
 export const U = {
-  lib: 'all', search: '', chars: '', sample: '', size: 36, view: 'list', hebrewOnly: false, cat: '', lang: '', sort: 'name',
+  lib: 'all', search: '', chars: '', fg: '', bg: '', bold: false, italic: false, underline: false, caseMode: 'none', glyph: null, sample: '', size: 36, view: 'list', hebrewOnly: false, cat: '', lang: '', sort: 'name',
   fam: null, face: null, compare: new Set(), tab: 'library', filtered: [], learned: {}
 };
 
@@ -44,8 +44,10 @@ export async function loadState() {
     loadState.done = true;
     const s = S.settings;
     U.sample = s.sampleText; U.size = s.previewSize; U.view = s.view; U.hebrewOnly = s.hebrewOnly;
+    U.fg = s.previewFg || ''; U.bg = s.previewBg || ''; U.bold = !!s.previewBold; U.italic = !!s.previewItalic; U.underline = !!s.previewUnderline; U.caseMode = s.previewCase || 'none';
     $('sample').value = U.sample;
-    $('size').value = U.size; $('size-out').textContent = U.size;
+    $('size').value = U.size;
+    syncStyleControls();
     applySettingsClasses();
   }
   if (U.fam && !S.famByKey.has(U.fam)) { U.fam = null; U.face = null; }
@@ -65,10 +67,36 @@ export function applySettingsClasses() {
 let saveTimer;
 function saveUi() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => api.call('set-settings', { sampleText: U.sample, previewSize: U.size, view: U.view, hebrewOnly: U.hebrewOnly, lastLibrary: isUserLib(U.lib) ? U.lib : null }), 500);
+  saveTimer = setTimeout(() => api.call('set-settings', { sampleText: U.sample, previewSize: U.size, view: U.view, hebrewOnly: U.hebrewOnly, lastLibrary: isUserLib(U.lib) ? U.lib : null,
+    previewFg: U.fg, previewBg: U.bg, previewBold: U.bold, previewItalic: U.italic, previewUnderline: U.underline, previewCase: U.caseMode }), 500);
 }
 
-function isUserLib(id) { return S.libraries.some((l) => l.id === id); }
+// Photoshop-style preview controls applied to a sample element.
+export function applyPreview(el, opts) {
+  el.style.color = U.fg || '';
+  el.style.background = U.bg || '';
+  el.style.padding = U.bg ? '0 8px' : '';
+  el.style.borderRadius = U.bg ? '6px' : '';
+  el.style.fontWeight = U.bold ? '700' : '';
+  el.style.fontStyle = U.italic ? 'italic' : '';
+  el.style.textDecoration = U.underline ? 'underline' : '';
+  el.style.textTransform = U.caseMode === 'upper' ? 'uppercase' : U.caseMode === 'lower' ? 'lowercase' : '';
+  if (opts && opts.features) el.style.fontFeatureSettings = opts.features;
+  if (opts && opts.variations) el.style.fontVariationSettings = opts.variations;
+}
+
+const CASE_LABEL = { none: 'רגיל', upper: 'גדולות', lower: 'קטנות' };
+function syncStyleControls() {
+  $('fg').value = U.fg || '#f0f0f2';
+  $('bg').value = U.bg || '#1d1d1f';
+  $('fx-b').setAttribute('aria-pressed', String(U.bold));
+  $('fx-i').setAttribute('aria-pressed', String(U.italic));
+  $('fx-u').setAttribute('aria-pressed', String(U.underline));
+  $('fx-case').setAttribute('aria-label', 'אותיות: ' + CASE_LABEL[U.caseMode]);
+  $('fx-case').textContent = U.caseMode === 'upper' ? 'AA' : U.caseMode === 'lower' ? 'aa' : 'aA';
+}
+
+export function isUserLib(id) { return S.libraries.some((l) => l.id === id); }
 
 // ---------- filtering ----------
 export function filteredFamilies() {
@@ -82,6 +110,12 @@ export function filteredFamilies() {
   } else if (U.lib.startsWith('cat:')) {
     const c = U.lib.slice(4);
     list = list.filter((f) => f.faces.some((x) => effCategory(x) === c));
+  } else if (U.lib.startsWith('tag:')) {
+    const t = U.lib.slice(4);
+    list = list.filter((f) => f.faces.some((x) => (S.tags[x.id] || []).includes(t)));
+  } else if (U.lib.startsWith('smart:')) {
+    const sl = (S.smartLibs || []).find((x) => 'smart:' + x.id === U.lib);
+    list = sl ? list.filter((f) => matchesSmart(f, sl.rules)) : [];
   } else if (U.lib === 'auto-hebrew') list = list.filter((f) => f.hasHebrew);
   else if (U.lib === 'user') list = list.filter((f) => !f.system);
   else if (U.lib === 'system') list = list.filter((f) => f.system);
@@ -123,10 +157,33 @@ export function hasCode(face, c) {
   return false;
 }
 
+export function matchesSmart(fam, r) {
+  r = r || {};
+  if (r.hebrew && !fam.hasHebrew) return false;
+  if (r.category && !fam.faces.some((x) => effCategory(x) === r.category)) return false;
+  if (r.language && !fam.languages.includes(r.language)) return false;
+  if (r.minRating && famRating(fam) < r.minRating) return false;
+  if (r.favorite && !fam.faces.some((x) => S.favorites.includes(x.id))) return false;
+  if (r.tag && !fam.faces.some((x) => (S.tags[x.id] || []).includes(r.tag))) return false;
+  if (r.source && !fam.faces.some((x) => S.sources[x.id] && S.sources[x.id].site === r.source)) return false;
+  if (r.variable && !fam.faces.some((x) => x.variable)) return false;
+  return true;
+}
+
+export function allTags() {
+  const m = new Map();
+  for (const [id, tags] of Object.entries(S.tags || {})) {
+    const f = S.byId.get(id); if (!f) continue;
+    const key = (f.family || f.fullName).toLowerCase();
+    for (const t of tags) { if (!m.has(t)) m.set(t, new Set()); m.get(t).add(key); }
+  }
+  return [...m.entries()].map(([t, set]) => [t, set.size]).sort((a, b) => a[0].localeCompare(b[0], 'he'));
+}
+
 function famRating(f) { return Math.max(0, ...f.faces.map((x) => S.ratings[x.id] || 0)); }
 
 // ---------- rendering ----------
-const LIVE_TABS = ['library', 'compare'];
+const LIVE_TABS = ['library', 'compare', 'specimen'];
 export function renderAll(force) {
   renderLibs();
   renderFilters();
@@ -145,6 +202,8 @@ function renderStatus() {
 function libName(id) {
   if (id.startsWith('cat:')) return CATEGORIES[id.slice(4)] || '';
   if (id === 'auto-hebrew') return 'תומכים בעברית';
+  if (id.startsWith('tag:')) return 'תגית: ' + id.slice(4);
+  if (id.startsWith('smart:')) return ((S.smartLibs || []).find((x) => 'smart:' + x.id === id) || {}).name || '';
   return { all: 'כל הפונטים', favorites: 'מועדפים', recents: 'אחרונים', user: 'הותקנו על ידי', system: 'פונטי מערכת' }[id] || (S.libraries.find((l) => l.id === id) || {}).name || '';
 }
 
@@ -183,11 +242,25 @@ function renderLibs() {
     const n = counts((f) => f.faces.some((x) => effCategory(x) === cat));
     if (n) ul.append(item('cat:' + cat, name, n));
   }
+  if ((S.smartLibs || []).length) {
+    ul.append(h('li', { class: 'sub-h', role: 'presentation', text: 'ספריות חכמות' }));
+    for (const sl of S.smartLibs) {
+      const more = h('button', { class: 'lib-more', 'aria-label': `פעולות לספרייה החכמה ${sl.name}`, text: '⋯', tabindex: '-1', onclick: (e) => smartMenu(e, sl) });
+      ul.append(item('smart:' + sl.id, '✦ ' + sl.name, counts((f) => matchesSmart(f, sl.rules)), more));
+    }
+  }
+  const tags = allTags();
+  if (tags.length) {
+    ul.append(h('li', { class: 'sub-h', role: 'presentation', text: 'תגיות' }));
+    for (const [t, n] of tags) ul.append(item('tag:' + t, '# ' + t, n));
+  }
   ul.append(h('li', { class: 'sub-h', role: 'presentation', text: 'הספריות שלי' }));
   for (const l of S.libraries) {
     const fams = new Set(l.fontIds.map((id) => S.byId.get(id)).filter(Boolean).map((f) => (f.family || f.fullName).toLowerCase()));
     const more = h('button', { class: 'lib-more', 'aria-label': `פעולות לספרייה ${l.name}`, text: '⋯', tabindex: '-1', onclick: (e) => libMenu(e, l) });
-    ul.append(item(l.id, l.name, fams.size, more));
+    const li = item(l.id, l.name, fams.size, more);
+    if (l.disabled) { li.querySelector('span').append(' ', h('span', { class: 'tag warn', text: 'כבויה' })); li.setAttribute('aria-label', `${l.name}, כבויה, ${fams.size}`); }
+    ul.append(li);
   }
 }
 
@@ -204,16 +277,28 @@ function libKey(e, id) {
   }
 }
 
-function selectLib(id) { U.lib = id; saveUi(); renderLibs(); if (U.tab !== 'library') setTab('library'); else renderMain(); renderStatus(); }
+export function selectLib(id) { U.lib = id; saveUi(); renderLibs(); if (U.tab !== 'library') setTab('library'); else renderMain(); renderStatus(); }
 
 function libMenu(e, l) {
   openMenu(e, [
     { label: 'שינוי שם', run: async () => { const n = await promptDialog('שם חדש לספרייה', l.name); if (n) call('library-rename', l.id, n); } },
     { label: 'הזזה למעלה', run: () => call('library-move', l.id, -1) },
     { label: 'הזזה למטה', run: () => call('library-move', l.id, 1) },
+    { label: l.disabled ? 'הפעלת הספרייה (החזרה ל-Windows)' : 'כיבוי הספרייה (הוצאה מ-Windows)', run: async () => {
+      if (!l.disabled && !(await confirmDialog(`לכבות את "${l.name}"? הפונטים שלה ייצאו מ-Windows (ולא יופיעו ב-Premiere ובפוטושופ) ויישמרו ב-Fontix. הפעלה מחזירה אותם בלחיצה.`, 'כיבוי'))) return;
+      call('library-toggle', l.id, !!l.disabled);
+    } },
     { label: 'אריזת הספרייה ל-ZIP', run: () => call('pack-zip', l.fontIds, l.name) },
+    { label: 'קטלוג PDF של הספרייה', run: () => { selectLib(l.id); views.catalogPdf(); } },
     { sep: true },
     { label: 'מחיקת הספרייה', run: async () => { if (await confirmDialog(`למחוק את הספרייה "${l.name}"? הפונטים עצמם יישארו מותקנים.`, 'מחיקה')) { call('library-delete', l.id); if (U.lib === l.id) selectLib('all'); } } }
+  ]);
+}
+
+function smartMenu(e, sl) {
+  openMenu(e, [
+    { label: 'עריכת הכללים', run: () => views.smartDialog(sl) },
+    { label: 'מחיקה', run: async () => { if (await confirmDialog(`למחוק את הספרייה החכמה "${sl.name}"?`, 'מחיקה')) { call('smart-delete', sl.id); if (U.lib === 'smart:' + sl.id) selectLib('all'); } } }
   ]);
 }
 
@@ -295,6 +380,7 @@ export function previewText(fam) {
 function famLabel(fam) {
   const parts = [fam.name, `${fam.faces.length} סגנונות`, CATEGORIES[effCategory(fam.rep)] || ''];
   parts.push(fam.hasHebrew ? 'תומך עברית' : 'בלי עברית');
+  if (fam.faces.every((x) => x.inactive)) parts.push('כבוי');
   return parts.join(', ');
 }
 
@@ -325,6 +411,8 @@ function updateRow(r, fam) {
   r.style.top = (+r.dataset.i) * rowH + 'px';
   r.style.height = rowH + 'px';
   r.classList.toggle('sel', fam.key === U.fam);
+  const off = fam.faces.every((x) => x.inactive);
+  r.classList.toggle('off', off);
   r.classList.toggle('cmp', fam.faces.some((x) => U.compare.has(x.id)));
   r.setAttribute('aria-selected', String(fam.key === U.fam));
   r.setAttribute('aria-label', famLabel(fam));
@@ -338,11 +426,13 @@ function updateRow(r, fam) {
   const src = S.sources[f.id];
   if (src && src.site) meta.append(h('span', { class: 'tag', text: src.site }));
   if (fam.system) meta.append(h('span', { class: 'tag', text: 'מערכת' }));
+  if (off) meta.append(h('span', { class: 'tag warn', text: 'כבוי' }));
   const fav = fam.faces.some((x) => S.favorites.includes(x.id));
   const star = r.querySelector('.star');
   star.setAttribute('aria-pressed', String(fav));
   const prev = r.querySelector('.prev');
   prev.style.fontSize = U.size + 'px';
+  applyPreview(prev);
   const txt = previewText(fam);
   if (prev.dataset.text !== txt) { prev.textContent = txt; prev.dataset.text = txt; }
   if (!prev.dataset.loaded) {
@@ -395,6 +485,7 @@ function renderGrid(main) {
     const slice = U.filtered.slice(shown, shown + LIMIT);
     for (const fam of slice) {
       const prev = h('div', { class: 'prev', dir: 'auto', 'aria-hidden': 'true', style: { fontSize: Math.min(U.size, 64) + 'px' }, text: previewText(fam).split('\n')[0] });
+      applyPreview(prev);
       const tile = h('div', { class: 'tile' + (fam.key === U.fam ? ' sel' : ''), role: 'option', tabindex: '-1', 'aria-selected': String(fam.key === U.fam), 'aria-label': famLabel(fam), draggable: 'true' },
         prev, h('div', { class: 'name', text: fam.name }), h('div', { class: 'meta muted', text: `${fam.faces.length} סגנונות · ${CATEGORIES[effCategory(fam.rep)] || ''}${fam.hasHebrew ? '' : ' · אין עברית'}` }));
       tile.addEventListener('click', () => { selectFamily(fam.key); grid.querySelectorAll('.tile').forEach((t) => { t.classList.remove('sel'); t.setAttribute('aria-selected', 'false'); }); tile.classList.add('sel'); tile.setAttribute('aria-selected', 'true'); });
@@ -420,6 +511,7 @@ export function selectFamily(key, faceId) {
   U.fam = key;
   U.face = faceId && fam.faces.some((f) => f.id === faceId) ? faceId : (U.face && fam.faces.some((f) => f.id === U.face) ? U.face : fam.rep.id);
   if (U.tab === 'library' && U.view === 'list') drawRows();
+  if (U.tab === 'specimen') renderMain();
   renderInfo();
   renderStatus();
 }
@@ -447,6 +539,8 @@ export function toggleCompare(id) {
 }
 
 export async function uninstallFaces(faces) {
+  faces = faces.filter((f) => !f.inactive);
+  if (!faces.length) { toast('הפונט כבוי. מפעילים את הספרייה שלו כדי להחזיר אותו.', 'warn'); return; }
   const sys = faces.filter((f) => f.system);
   if (sys.length === faces.length) { toast('פונטי מערכת לא מוסרים דרך Fontix, כי זה דורש הרשאות מנהל.', 'warn'); return; }
   const list = faces.filter((f) => !f.system);
@@ -507,6 +601,7 @@ export function renderInfo() {
   const f = S.byId.get(U.face) || fam.rep;
   const big = h('div', { class: 'info-big', dir: 'auto', 'aria-hidden': 'true', text: previewText(fam).split('\n')[0] });
   loadFont(f).then((ff) => { big.style.fontFamily = fontStack(ff); });
+  applyPreview(big);
 
   box.append(
     h('h3', { class: 'info-name', text: fam.name }),
@@ -520,7 +615,7 @@ export function renderInfo() {
     for (const x of fam.faces) {
       const li = h('li', { role: 'option', tabindex: x.id === f.id ? '0' : '-1', 'aria-selected': String(x.id === f.id) },
         h('span', { text: x.subfamily || weightName(x.weight) }), h('span', { class: 'muted', text: String(x.weight) + (x.italic ? ' נטוי' : '') }));
-      li.addEventListener('click', () => { U.face = x.id; renderInfo(); renderStatus(); });
+      li.addEventListener('click', () => { U.face = x.id; renderInfo(); renderStatus(); if (U.tab === 'specimen') renderMain(); });
       li.addEventListener('contextmenu', (e) => { e.preventDefault(); faceMenu(e, x); });
       li.addEventListener('keydown', (e) => {
         const i = fam.faces.indexOf(x);
@@ -588,6 +683,17 @@ export function renderInfo() {
   note.addEventListener('change', () => call('set-note', f.id, note.value.trim()));
   box.append(note);
 
+  // tags
+  const tagBox = h('div', { class: 'chips', 'aria-label': 'תגיות' });
+  const curTags = S.tags[f.id] || [];
+  for (const t of curTags) tagBox.append(h('span', { class: 'tag-chip' }, '# ' + t, h('button', { 'aria-label': `הסרת התגית ${t}`, text: '×', onclick: () => call('set-tags', fam.faces.map((x) => x.id), curTags.filter((x) => x !== t)) })));
+  const tagIn = h('input', { class: 'field', id: 'tag-in', list: 'tag-list', placeholder: 'תגית חדשה ו-Enter', 'aria-label': 'הוספת תגית' });
+  const tagList = h('datalist', { id: 'tag-list' }, ...allTags().map(([t]) => h('option', { value: t })));
+  tagIn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && tagIn.value.trim()) { e.preventDefault(); call('set-tags', fam.faces.map((x) => x.id), [...curTags, ...tagIn.value.split(',')]); }
+  });
+  box.append(h('div', { class: 'row-line' }, h('label', { for: 'tag-in', text: 'תגיות' }), tagIn), tagList, tagBox);
+
   // library
   const libSel = h('select', { class: 'field select', id: 'lib-sel' }, h('option', { value: '', text: 'בחר ספרייה' }), ...S.libraries.map((l) => h('option', { value: l.id, text: l.name + (l.fontIds.includes(f.id) ? ' ✓' : '') })));
   libSel.addEventListener('change', async () => {
@@ -598,12 +704,21 @@ export function renderInfo() {
   });
   box.append(h('div', { class: 'row-line' }, h('label', { for: 'lib-sel', text: 'ספרייה' }), libSel));
 
+  const pairHeb = !fam.hasHebrew;
   box.append(h('div', { class: 'info-actions' },
-    h('button', { class: 'btn small', text: 'דומים לזה', onclick: () => { U.similarTo = f.id; setTab('identify'); } }),
+    h('button', { class: 'btn small', text: 'דומים לזה', onclick: () => { U.similarTo = f.id; U.pairTo = null; setTab('identify'); } }),
+    h('button', { class: 'btn small', text: pairHeb ? 'פונט עברי דומה' : 'התאמה בלטינית', onclick: () => { U.pairTo = { id: f.id, hebrew: pairHeb }; U.similarTo = null; setTab('identify'); } }),
+    h('button', { class: 'btn small', text: 'תצוגה מלאה', onclick: () => setTab('specimen') }),
     h('button', { class: 'btn small', text: 'בתיקייה', onclick: () => call('show-in-folder', f.id) }),
     h('button', { class: 'btn small', text: 'ייצוא לתמונה', onclick: () => views.exportImage(fam.faces) }),
     f.system ? null : h('button', { class: 'btn small danger', text: 'הסרה', onclick: () => uninstallFaces([f]) })));
 
+  const usage = (S.usage || {})[f.id];
+  if (usage && usage.length) {
+    box.append(h('div', { class: 'panel-h', style: { marginTop: '10px' }, text: 'שימוש בפרויקטים' }),
+      h('ul', { class: 'checks', style: { gridTemplateColumns: '1fr' } }, ...usage.slice(0, 8).map((u) => h('li', { title: u.file, text: `${u.file.split(/[\\/]/).pop()} · ${u.kind} · ${new Date(u.at).toLocaleDateString('he-IL')}` }))));
+  }
+  if (f.inactive) box.prepend(h('p', { class: 'tag warn', role: 'note', text: 'הפונט כבוי: הוא לא מותקן ב-Windows כרגע, כי הספרייה שלו כבויה.' }));
   if (f.designer || f.version) box.append(h('p', { class: 'muted', style: { fontSize: '.85em' }, text: [f.designer && 'מעצב: ' + f.designer, f.version].filter(Boolean).join(' · ') }));
   renderCmap(f);
 }
@@ -625,7 +740,7 @@ async function renderCmap(f) {
   const add = () => {
     for (const c of ordered.slice(shown, shown + 280)) {
       const ch = String.fromCodePoint(c);
-      cm.insertBefore(h('button', { 'aria-label': `${ch} U+${c.toString(16).toUpperCase().padStart(4, '0')}`, title: `U+${c.toString(16).toUpperCase().padStart(4, '0')} - לחיצה מעתיקה`, style: { fontFamily: fontStack(fam) }, text: (c >= 0x0591 && c <= 0x05C7 && !(c >= 0x05BE && c <= 0x05C0) && c !== 0x05C3 && c !== 0x05C6) ? '◌' + ch : ch, onclick: () => copyText(ch) }), more.parentNode ? more : null);
+      cm.insertBefore(h('button', { 'aria-label': `${ch} U+${c.toString(16).toUpperCase().padStart(4, '0')}`, title: `U+${c.toString(16).toUpperCase().padStart(4, '0')} - לחיצה פותחת בוחן אות`, style: { fontFamily: fontStack(fam) }, text: (c >= 0x0591 && c <= 0x05C7 && !(c >= 0x05BE && c <= 0x05C0) && c !== 0x05C3 && c !== 0x05C6) ? '◌' + ch : ch, onclick: () => { U.glyph = c; setTab('specimen'); } }), more.parentNode ? more : null);
     }
     shown += 280;
     if (shown >= ordered.length) more.remove();
@@ -665,9 +780,22 @@ function wire() {
   wire.fillPresets = fillPresets;
   preset.addEventListener('change', () => { if (!preset.value) return; U.sample = preset.value.replace(/\\n/g, '\n'); sample.value = U.sample; preset.value = ''; saveUi(); renderMain(); renderInfo(); });
   const size = $('size');
-  size.value = U.size; $('size-out').textContent = U.size;
-  size.setAttribute('aria-valuetext', U.size + ' פיקסלים');
-  size.addEventListener('input', () => { U.size = +size.value; $('size-out').textContent = U.size; size.setAttribute('aria-valuetext', U.size + ' פיקסלים'); saveUi(); if (U.tab === 'library') renderMain(); });
+  size.value = U.size;
+  size.addEventListener('input', () => {
+    const v = Math.round(+size.value);
+    if (!v || v < 6 || v > 300) return;
+    U.size = v; saveUi(); if (['library', 'specimen', 'compare'].includes(U.tab)) renderMain();
+  });
+  const restyle = () => { syncStyleControls(); saveUi(); renderMain(); renderInfo(); };
+  $('fg').addEventListener('input', (e) => { U.fg = e.target.value; restyle(); });
+  $('bg').addEventListener('input', (e) => { U.bg = e.target.value; restyle(); });
+  $('swap').onclick = () => { const a = U.fg || '#f0f0f2', b = U.bg || '#1d1d1f'; U.fg = b; U.bg = a; restyle(); };
+  $('reset-colors').onclick = () => { U.fg = ''; U.bg = ''; restyle(); toast('הצבעים חזרו לרגילים'); };
+  $('fx-b').onclick = () => { U.bold = !U.bold; restyle(); };
+  $('fx-i').onclick = () => { U.italic = !U.italic; restyle(); };
+  $('fx-u').onclick = () => { U.underline = !U.underline; restyle(); };
+  $('fx-case').onclick = () => { U.caseMode = { none: 'upper', upper: 'lower', lower: 'none' }[U.caseMode]; restyle(); };
+  $('palette-btn').onclick = () => views.palette();
   $('view-list').onclick = () => { U.view = 'list'; saveUi(); renderFilters(); if (U.tab !== 'library') setTab('library'); else renderMain(); };
   $('view-grid').onclick = () => { U.view = 'grid'; saveUi(); renderFilters(); if (U.tab !== 'library') setTab('library'); else renderMain(); };
   $('hebrew-only').onclick = () => { U.hebrewOnly = !U.hebrewOnly; saveUi(); renderFilters(); renderMain(); };
@@ -682,6 +810,7 @@ function wire() {
     { label: 'מ-Google Fonts', run: () => setTab('catalog') },
     { label: 'מאתר אחר (קישור או דפדפן)', run: () => setTab('web') }
   ]);
+  $('lib-new').insertAdjacentElement('afterend', h('button', { class: 'btn ghost small', text: '+ ספרייה חכמה', onclick: () => views.smartDialog(null) }));
   $('lib-new').onclick = async () => { const n = await promptDialog('שם לספרייה החדשה'); if (n) { const id = await call('library-create', n); selectLib(id); } };
 
   const tabs = [...document.querySelectorAll('.tabs [role="tab"]')];
@@ -701,6 +830,7 @@ function wire() {
 
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey && e.code === 'KeyF') { e.preventDefault(); search.focus(); search.select(); }
+    if (e.ctrlKey && e.code === 'KeyK') { e.preventDefault(); views.palette(); }
     if (e.key === 'Escape' && menuEl) closeMenu();
   });
 

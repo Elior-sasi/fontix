@@ -17,7 +17,21 @@
   <input id="sample" class="field sample" type="text" dir="auto" autocomplete="off">
   <label class="sr-only" for="sample-preset">טקסטים מוכנים</label>
   <select id="sample-preset" class="field select" title="טקסטים מוכנים"></select>
-  <label class="size-label" for="size"><span class="sr-only">גודל דגימה</span><input id="size" type="range" min="14" max="120" step="1"><output id="size-out" aria-hidden="true"></output></label>
+  <div class="ps" role="group" aria-label="עיצוב הדגימה">
+    <span class="swatches">
+      <input id="fg" type="color" aria-label="צבע הטקסט" title="צבע הטקסט">
+      <input id="bg" type="color" aria-label="צבע הרקע" title="צבע הרקע">
+    </span>
+    <button id="swap" class="icon-btn" aria-label="החלפה בין צבע הטקסט לצבע הרקע" title="החלפת צבעים">⇄</button>
+    <button id="reset-colors" class="icon-btn" aria-label="חזרה לצבעים הרגילים" title="צבעים רגילים">◐</button>
+    <label class="sr-only" for="size">גודל דגימה</label>
+    <input id="size" class="field size" type="number" min="6" max="300" step="1" list="sizes" title="גודל">
+    <datalist id="sizes"><option value="12"><option value="18"><option value="24"><option value="36"><option value="48"><option value="64"><option value="72"><option value="96"><option value="120"></datalist>
+    <button id="fx-b" class="fx-btn" aria-pressed="false" aria-label="מודגש" title="מודגש" style="font-weight:700">B</button>
+    <button id="fx-i" class="fx-btn" aria-pressed="false" aria-label="נטוי" title="נטוי" style="font-style:italic;font-family:Georgia,serif">I</button>
+    <button id="fx-u" class="fx-btn" aria-pressed="false" aria-label="קו תחתון" title="קו תחתון" style="text-decoration:underline">U</button>
+    <button id="fx-case" class="fx-btn" aria-label="אותיות: רגיל" title="אותיות גדולות וקטנות (לטינית)">aA</button>
+  </div>
   <div class="seg" role="group" aria-label="תצוגה">
     <button id="view-list" class="seg-btn" aria-pressed="true">רשימה</button>
     <button id="view-grid" class="seg-btn" aria-pressed="false">אריחים</button>
@@ -35,17 +49,19 @@
   <span id="count" class="muted" aria-live="polite"></span>
   <span class="spacer"></span>
   <button id="compare-btn" class="btn" disabled>השוואה (0)</button>
+  <button id="palette-btn" class="btn ghost" title="כל הפעולות (Ctrl+K)">⌘ פקודות</button>
   <button id="install-btn" class="btn">הוספת פונטים</button>
 </div>
 
 <nav class="tabs" role="tablist" aria-label="מסכים">
   <button role="tab" id="tab-library" aria-selected="true" aria-controls="main-area" data-view="library">הספרייה</button>
+  <button role="tab" id="tab-specimen" aria-selected="false" aria-controls="main-area" data-view="specimen">פונט נבחר</button>
   <button role="tab" id="tab-catalog" aria-selected="false" aria-controls="main-area" data-view="catalog">קטלוגים</button>
   <button role="tab" id="tab-web" aria-selected="false" aria-controls="main-area" data-view="web">מהרשת</button>
   <button role="tab" id="tab-identify" aria-selected="false" aria-controls="main-area" data-view="identify">זיהוי מתמונה</button>
   <button role="tab" id="tab-scan" aria-selected="false" aria-controls="main-area" data-view="scan">סריקת קובץ</button>
   <button role="tab" id="tab-compare" aria-selected="false" aria-controls="main-area" data-view="compare">השוואה</button>
-  <button role="tab" id="tab-dupes" aria-selected="false" aria-controls="main-area" data-view="dupes">כפילויות</button>
+  <button role="tab" id="tab-dupes" aria-selected="false" aria-controls="main-area" data-view="dupes">תקינות</button>
   <button role="tab" id="tab-settings" aria-selected="false" aria-controls="main-area" data-view="settings">הגדרות</button>
 </nav>
 

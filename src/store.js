@@ -39,12 +39,22 @@ const DEFAULT_DB = {
   recents: [],          // [{id, action, at}]
   categoryOverrides: {},// id -> category
   sources: {},          // id -> {site, url, at}
+  tags: {},             // id -> [tag]
+  smartLibs: [],        // [{id, name, rules}]
+  usage: {},            // id -> [{file, kind, at}]
+  vault: {},            // id -> face (fonts of switched-off libraries, kept outside Windows)
   settings: {
     uiScale: 1,
     reducedMotion: false,
     highContrast: false,
     hotkey: 'Ctrl+Alt+F',
     previewSize: 36,
+    previewFg: '',
+    previewBg: '',
+    previewBold: false,
+    previewItalic: false,
+    previewUnderline: false,
+    previewCase: 'none',
     sampleText: 'דג סקרן שט בים מאוכזב ולפתע מצא חברה',
     customSamples: [],
     view: 'list',

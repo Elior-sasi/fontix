@@ -259,7 +259,129 @@ async function identifyCatalog(cropCanvas, text, catalog, previewUrl, onProgress
   return out.sort((a, b) => b.score - a.score).slice(0, 10);
 }
 
+// ---------- cross-script style matching (English <-> Hebrew) ----------
+// Script-independent features measured on a rendered line: ink density, stroke width,
+// stroke contrast (thick/thin) and slant. Compared with weighted distance.
+const LAT_LINE = 'Hamburgefontsiv';
+const HEB_LINE = 'אבגדהמשלנקרצ';
+const metricCache = new Map();
+
+function lineMetrics(c) {
+  const g = c.getContext('2d', { willReadFrequently: true });
+  const { width, height } = c;
+  const d = g.getImageData(0, 0, width, height).data;
+  const gray = new Uint8Array(width * height);
+  for (let i = 0; i < gray.length; i++) gray[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) | 0;
+  const th = otsu(gray);
+  let dark = 0; for (const v of gray) if (v < th) dark++;
+  const inkDark = dark < gray.length / 2;
+  const ink = (i) => (inkDark ? gray[i] < th : gray[i] >= th);
+  let x0 = width, y0 = height, x1 = -1, y1 = -1, n = 0;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (ink(y * width + x)) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  const h = y1 - y0 + 1;
+  const runs = [];
+  for (let y = y0; y <= y1; y++) { let r = 0; for (let x = x0; x <= x1 + 1; x++) { if (x <= x1 && ink(y * width + x)) r++; else if (r) { runs.push(r); r = 0; } } }
+  const vr = [];
+  for (let x = x0; x <= x1; x++) { let r = 0; for (let y = y0; y <= y1 + 1; y++) { if (y <= y1 && ink(y * width + x)) r++; else if (r) { vr.push(r); r = 0; } } }
+  const all = runs.concat(vr).filter((r) => r > 0).sort((a, b) => a - b);
+  const q = (arr, p) => arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : 0;
+  const stroke = q(all, 0.5) / h;
+  const contrast = (q(runs.sort((a, b) => a - b), 0.5) + 1) / (q(vr.sort((a, b) => a - b), 0.5) + 1);
+  // slant: centroid shift between top and bottom halves
+  let topX = 0, topN = 0, botX = 0, botN = 0; const mid = (y0 + y1) / 2;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (ink(y * width + x)) { if (y < mid) { topX += x; topN++; } else { botX += x; botN++; } }
+  const slant = topN && botN ? ((topX / topN) - (botX / botN)) / h : 0;
+  const density = n / ((x1 - x0 + 1) * h);
+  return [density, stroke, Math.log(contrast), slant];
+}
+
+function renderLine(fam, text, size) {
+  const c = document.createElement('canvas');
+  size = size || 72;
+  const m = c.getContext('2d'); m.font = `${size}px "${fam}"`;
+  c.width = Math.min(3000, Math.ceil(m.measureText(text).width) + 40); c.height = Math.round(size * 1.6);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#000'; g.font = `${size}px "${fam}"`; g.textBaseline = 'middle';
+  g.direction = /[\u0590-\u05FF]/.test(text) ? 'rtl' : 'ltr'; g.textAlign = 'center';
+  g.fillText(text, c.width / 2, c.height / 2);
+  return c;
+}
+
+async function metricsFor(key, famPromise, text) {
+  const k = key + '|' + text;
+  if (metricCache.has(k)) return metricCache.get(k);
+  const fam = await famPromise;
+  const m = fam ? lineMetrics(renderLine(fam, text)) : null;
+  metricCache.set(k, m);
+  return m;
+}
+
+function styleScore(a, b) {
+  if (!a || !b) return 0;
+  const w = [6, 14, 1.6, 3];
+  let d = 0;
+  for (let i = 0; i < 4; i++) d += w[i] * w[i] * (a[i] - b[i]) * (a[i] - b[i]);
+  return Math.exp(-Math.sqrt(d));
+}
+
+// Fonts of the other script that look like the given face. wantHebrew: target script.
+async function pairings(faceId, wantHebrew, opts) {
+  opts = opts || {};
+  const face = S.byId.get(faceId);
+  const fromText = wantHebrew ? LAT_LINE : HEB_LINE;
+  const toText = wantHebrew ? HEB_LINE : LAT_LINE;
+  const target = await metricsFor(face.id, loadFont(face), fromText);
+  const tv = vectors[repId(face)];
+  const out = [];
+  const fams = S.families.filter((f) => (wantHebrew ? f.hasHebrew : f.languages.includes('latin') && !f.hasHebrew) && f.key !== (face.family || face.fullName).toLowerCase() && !f.rep.inactive);
+  let n = 0;
+  for (const fam of fams) {
+    const m = await metricsFor(fam.rep.id, loadFont(fam.rep), toText);
+    let score = styleScore(target, m);
+    // both have Latin glyphs: their Latin shapes are directly comparable
+    if (wantHebrew && fam.languages.includes('latin') && tv && vectors[fam.rep.id]) score = 0.45 * score + 0.55 * cosine(tv, vectors[fam.rep.id]);
+    // category agreement: a monospace or handwriting font is rarely a good partner for a text face
+    const ca = face.category, cb = fam.rep.category;
+    if (ca !== cb) score *= (ca === 'monospace' || cb === 'monospace' || ca === 'handwriting' || cb === 'handwriting') ? 0.6 : 0.85;
+    out.push({ fam, score });
+    if (opts.onProgress && ++n % 10 === 0) opts.onProgress(n, fams.length);
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, opts.limit || 20);
+}
+
+// Same, against Google Fonts families that have Hebrew (installable).
+async function pairingsCatalog(targetMetrics, catalog, previewUrl) {
+  const list = catalog.filter((c) => c.type === 'google' && c.subsets.includes('hebrew'));
+  const out = [];
+  for (const item of list) {
+    const url = await previewUrl(item, true);
+    const m = await metricsFor('gf-' + item.id, loadUrlFont(item.id + '-h', url), HEB_LINE);
+    out.push({ item, score: styleScore(targetMetrics, m), fam: await loadUrlFont(item.id + '-h', url) });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 10);
+}
+
+async function faceMetrics(face, hebrew) { return metricsFor(face.id, loadFont(face), hebrew ? HEB_LINE : LAT_LINE); }
+function imageMetrics(canvas) { return lineMetrics(canvas); }
+
+// Hebrew fonts that match the style of a picture of (Latin) text.
+async function hebrewForImage(crop, catalog, previewUrl) {
+  const target = lineMetrics(crop);
+  const local = [];
+  for (const fam of S.families.filter((f) => f.hasHebrew && !f.rep.inactive)) {
+    const m = await metricsFor(fam.rep.id, loadFont(fam.rep), HEB_LINE);
+    local.push({ fam, score: styleScore(target, m) });
+  }
+  local.sort((a, b) => b.score - a.score);
+  let gf = [];
+  if (catalog) gf = await pairingsCatalog(target, catalog, previewUrl);
+  return { local: local.slice(0, 10), gf };
+}
+
 export const similar = {
+  pairings, pairingsCatalog, faceMetrics, imageMetrics, hebrewForImage, HEB_LINE, LAT_LINE,
   async init() {
     try {
       const raw = await api.call('vectors-get');

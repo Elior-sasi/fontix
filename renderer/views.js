@@ -1,6 +1,6 @@
 // Secondary screens: Google Fonts, web, identify/similar, file scan, compare, duplicates, settings.
-import { api, h, clear, call, toast, loadFont, loadUrlFont, fontStack, CATEGORIES, copyText, confirmDialog, weightName } from './lib.js';
-import { S, U, setTab, selectFace, toggleCompare, applySettingsClasses, faceMenu, uninstallFaces, effCategory } from './app.js';
+import { api, h, clear, call, toast, loadFont, loadUrlFont, fontStack, CATEGORIES, LANG_NAMES, copyText, confirmDialog, weightName, promptDialog } from './lib.js';
+import { S, U, setTab, selectFace, toggleCompare, applySettingsClasses, faceMenu, uninstallFaces, effCategory, applyPreview, matchesSmart, allTags, filteredFamilies, selectLib, previewText } from './app.js';
 import { similar } from './similar.js';
 import { readText } from './ocr.js';
 
@@ -229,7 +229,7 @@ function identifyView(main) {
   main.append(v);
 
   // similar block
-  if (U.similarTo && S.byId.get(U.similarTo)) {
+  if (U.similarTo && !U.pairTo && S.byId.get(U.similarTo)) {
     const f = S.byId.get(U.similarTo);
     const card = h('div', { class: 'card' }, h('h2', { text: `דומים ל-${f.family}` }));
     const ul = h('ul', { class: 'results', 'aria-label': 'פונטים דומים' });
@@ -239,6 +239,48 @@ function identifyView(main) {
     similar.similarTo(f.id, 30).then((res) => {
       st.textContent = res.length ? `${res.length} הכי דומים מהספרייה שלך` : 'עדיין אין מספיק מידע. Fontix מנתח את הפונטים ברקע, נסה שוב עוד רגע.';
       for (const r of res) ul.append(resultRow(r.fam.rep, r.score, r.fam.name));
+    });
+  }
+
+  // English <-> Hebrew pairing block
+  if (U.pairTo && S.byId.get(U.pairTo.id)) {
+    const f = S.byId.get(U.pairTo.id);
+    const wantHeb = U.pairTo.hebrew;
+    const card = h('div', { class: 'card' }, h('h2', { text: wantHeb ? `פונטים עבריים שמתאימים ל-${f.family}` : `פונטים לטיניים שמתאימים ל-${f.family}` }),
+      h('p', { class: 'muted', text: 'ההשוואה לפי סגנון: עובי קו, ניגודיות בין קווים עבים לדקים, צפיפות ונטייה. כשלפונט העברי יש גם אותיות לטיניות, הן מושוות ישירות.' }));
+    const prog = progressBar();
+    const st = h('p', { class: 'muted', role: 'status', text: 'משווה...' });
+    const ul = h('ul', { class: 'results', 'aria-label': 'התאמות' });
+    card.append(prog, st, ul);
+    v.append(card);
+    const srcSample = wantHeb ? 'The quick brown fox' : 'דג סקרן שט בים';
+    const dstSample = wantHeb ? 'דג סקרן שט בים' : 'The quick brown fox';
+    similar.pairings(f.id, wantHeb, { limit: 15, onProgress: (d, n) => prog.set(d, n) }).then(async (res) => {
+      prog.set(1, 1);
+      st.textContent = res.length ? `${res.length} התאמות מהספרייה שלך` : 'אין בספרייה פונטים מתאימים';
+      const srcFam = await loadFont(f);
+      for (const r of res) ul.append(pairRow(f, srcFam, srcSample, r.fam.rep, dstSample, r.score, r.fam.name));
+      if (wantHeb) {
+        try {
+          catalogData = catalogData || await api.call('catalog');
+          st.textContent += ' · בודק גם ב-Google Fonts...';
+          const target = await similar.faceMetrics(f, false);
+          const gf = await similar.pairingsCatalog(target, catalogData, (item, heb) => api.call('catalog-preview-url', item, heb));
+          st.textContent = st.textContent.replace(' · בודק גם ב-Google Fonts...', '');
+          const c2 = h('div', { class: 'card' }, h('h3', { text: 'עבריים מ-Google Fonts' }));
+          const ul2 = h('ul', { class: 'results' });
+          const have = installedFamilyNames();
+          for (const x of gf) {
+            const installed = have.has(x.item.family.toLowerCase());
+            const b = h('button', { class: 'btn small' + (installed ? '' : ' primary'), text: installed ? 'מותקן' : 'התקנה', disabled: installed });
+            b.onclick = async () => { b.disabled = true; b.textContent = 'מתקין...'; try { await call('catalog-install', x.item, null); b.textContent = 'מותקן'; } catch (_) { b.disabled = false; b.textContent = 'התקנה'; } };
+            ul2.append(h('li', null, h('span', { class: 'tag', text: Math.round(x.score * 100) + '%' }),
+              h('div', { class: 'grow pair' }, h('div', { class: 'prev', dir: 'rtl', style: { fontFamily: fontStack(x.fam) }, text: dstSample }), h('div', { class: 'prev', dir: 'ltr', style: { fontFamily: fontStack(srcFam) }, text: srcSample })),
+              h('b', { text: x.item.family }), b));
+          }
+          c2.append(ul2); card.after(c2);
+        } catch (_) {}
+      }
     });
   }
 
@@ -357,7 +399,7 @@ function identifyView(main) {
       for (const x of local) ul.append(resultRow(x.face, x.score, x.fam.name, t));
       if (!local.length) card.append(h('p', { class: 'muted', text: 'לא נמצאו פונטים מתאימים' }));
       card.append(ul); res.append(card);
-      card.scrollIntoView({ block: 'start', behavior: document.body.classList.contains('rm') ? 'auto' : 'smooth' });
+      v.scrollTo({ top: card.offsetTop - 12, behavior: document.body.classList.contains('rm') ? 'auto' : 'smooth' });
       if (both.checked) {
         status.textContent = 'משווה ל-Google Fonts...';
         try {
@@ -376,10 +418,41 @@ function identifyView(main) {
           c2.append(ul2); res.append(c2);
         } catch (e) { res.append(h('p', { class: 'field-error', text: 'החיפוש ב-Google Fonts נכשל: ' + e.message })); }
       }
+      if (!/[\u0590-\u05FF]/.test(t)) {
+        status.textContent = 'מחפש פונטים עבריים דומים...';
+        try {
+          catalogData = catalogData || await api.call('catalog');
+          const hb = await similar.hebrewForImage(crop, both.checked ? catalogData : null, (item, heb) => api.call('catalog-preview-url', item, heb));
+          const c3 = h('div', { class: 'card' }, h('h3', { text: 'פונטים עבריים בסגנון דומה' }));
+          const ul3 = h('ul', { class: 'results' });
+          for (const x of hb.local) ul3.append(resultRow(x.fam.rep, x.score, x.fam.name, 'דג סקרן שט בים'));
+          const have = installedFamilyNames();
+          for (const x of hb.gf) {
+            const installed = have.has(x.item.family.toLowerCase());
+            const b = h('button', { class: 'btn small' + (installed ? '' : ' primary'), text: installed ? 'מותקן' : 'התקנה מ-Google Fonts', disabled: installed });
+            b.onclick = async () => { b.disabled = true; b.textContent = 'מתקין...'; try { await call('catalog-install', x.item, null); b.textContent = 'מותקן'; } catch (_) { b.disabled = false; } };
+            ul3.append(h('li', null, h('span', { class: 'tag', text: Math.round(x.score * 100) + '%' }), h('div', { class: 'grow' }, h('b', { text: x.item.family }), h('div', { class: 'prev', dir: 'rtl', style: { fontFamily: fontStack(x.fam) }, text: 'דג סקרן שט בים' })), b));
+          }
+          c3.append(ul3); res.append(c3);
+        } catch (_) {}
+      }
       status.textContent = 'הזיהוי הסתיים';
     } catch (e) { err.textContent = e.message; status.textContent = ''; }
     go.disabled = false;
   };
+}
+
+function pairRow(src, srcFam, srcText, dst, dstText, score, title) {
+  const a = h('div', { class: 'prev', dir: 'auto', text: dstText, 'aria-hidden': 'true' });
+  const b = h('div', { class: 'prev', dir: 'auto', text: srcText, style: { fontFamily: fontStack(srcFam) }, 'aria-hidden': 'true' });
+  loadFont(dst).then((ff) => { a.style.fontFamily = fontStack(ff); });
+  const li = h('li', { tabindex: '0', 'aria-label': `${title}, התאמה ${Math.round(score * 100)} אחוז` },
+    h('span', { class: 'tag', text: Math.round(score * 100) + '%' }),
+    h('div', { class: 'grow' }, h('b', { text: title }), h('div', { class: 'pair' }, a, b)),
+    h('button', { class: 'btn small', text: 'העתקת שם', onclick: () => copyText(dst.fullName, dst.id) }),
+    h('button', { class: 'btn small', text: 'פתיחה', onclick: () => { setTab('library'); selectFace(dst.id); } }));
+  li.addEventListener('contextmenu', (e) => { e.preventDefault(); faceMenu(e, dst); });
+  return li;
 }
 
 function resultRow(face, score, title, text) {
@@ -487,8 +560,37 @@ function compareView(main) {
     it.addEventListener('contextmenu', (e) => { e.preventDefault(); faceMenu(e, f); });
     v.append(it);
   }
-  const upd = () => { for (const p of items) { p.textContent = txt.value || 'אבג'; p.style.fontSize = size.value + 'px'; p.style.whiteSpace = 'pre-wrap'; } };
+  const upd = () => { for (const p of items) { p.textContent = txt.value || 'אבג'; p.style.fontSize = size.value + 'px'; p.style.whiteSpace = 'pre-wrap'; applyPreview(p); } drawOverlay(); };
   txt.addEventListener('input', upd); size.addEventListener('input', upd);
+
+  // overlay of two fonts
+  let drawOverlay = () => {};
+  if (ids.length >= 2) {
+    const selA = h('select', { class: 'field select', id: 'ov-a', 'aria-label': 'פונט ראשון בשכבות' }, ...ids.map((id) => h('option', { value: id, text: S.byId.get(id).fullName })));
+    const selB = h('select', { class: 'field select', id: 'ov-b', 'aria-label': 'פונט שני בשכבות' }, ...ids.map((id) => h('option', { value: id, text: S.byId.get(id).fullName })));
+    selB.value = ids[1];
+    const op = h('input', { type: 'range', min: '20', max: '100', value: '80', id: 'ov-op', 'aria-label': 'שקיפות' });
+    const box = h('div', { class: 'overlay', style: { height: '220px' } });
+    const la = h('div', { class: 'ol', dir: 'auto', 'aria-hidden': 'true' }), lb = h('div', { class: 'ol', dir: 'auto', 'aria-hidden': 'true' });
+    box.append(la, lb);
+    const legA = h('span'), legB = h('span');
+    drawOverlay = async () => {
+      const fa = S.byId.get(selA.value), fb = S.byId.get(selB.value);
+      const [ffa, ffb] = await Promise.all([loadFont(fa), loadFont(fb)]);
+      const t = (txt.value || 'אבג').split('\n')[0];
+      const o = (+op.value) / 100;
+      for (const [el, ff, col] of [[la, ffa, `rgba(77,143,240,${o})`], [lb, ffb, `rgba(242,120,90,${o})`]]) {
+        el.textContent = t; el.style.fontFamily = fontStack(ff); el.style.fontSize = Math.max(48, +size.value) + 'px'; el.style.color = col;
+      }
+      legA.textContent = '■ כחול: ' + fa.fullName; legA.style.color = '#7fb0ff';
+      legB.textContent = '■ כתום: ' + fb.fullName; legB.style.color = '#ff9b80';
+      box.setAttribute('aria-label', `השוואה בשכבות: ${fa.fullName} בכחול, ${fb.fullName} בכתום`);
+    };
+    for (const el of [selA, selB, op]) el.addEventListener('input', drawOverlay);
+    const sec = h('section', { class: 'card', 'aria-label': 'השוואה בשכבות' }, h('h3', { text: 'השוואה בשכבות' }),
+      h('div', { class: 'line' }, selA, selB, h('label', { for: 'ov-op', text: 'שקיפות' }), op), box, h('div', { class: 'legend' }, legA, legB));
+    v.insertBefore(sec, v.querySelector('.cmp-item'));
+  }
   upd();
 }
 
@@ -497,7 +599,22 @@ async function dupesView(main) {
   clear(main);
   const v = h('div', { class: 'view' });
   main.append(v);
-  v.append(h('h2', { text: 'כפילויות' }), h('p', { class: 'lead', text: 'פונטים שמותקנים יותר מפעם אחת: אותו קובץ בדיוק, או אותו פונט באותה גרסה בשמות קבצים שונים.' }));
+  v.append(h('h2', { text: 'בדיקת תקינות' }), h('p', { class: 'lead', text: 'פונטים פגומים, שמות שבורים, רישומים ב-Windows שמצביעים על קבצים שלא קיימים, ופונטים עם אותו שם בגרסאות שונות שמתנגשים זה בזה.' }));
+  const hst = h('p', { class: 'muted', role: 'status', text: 'בודק...' });
+  const hbox = h('div');
+  v.append(hst, hbox);
+  api.call('health-check').then((r) => {
+    const total = r.broken.length + r.badNames.length + r.missingReg.length + r.conflicts.length;
+    hst.textContent = total ? `נמצאו ${total} בעיות` : 'הכל תקין';
+    const sec = (title, items, render) => { if (!items.length) return; const ul = h('ul', { class: 'results' }); for (const it of items) ul.append(render(it)); hbox.append(h('div', { class: 'card' }, h('h3', { text: `${title} (${items.length})` }), ul)); };
+    sec('קבצים פגומים', r.broken, (it) => h('li', null, h('div', { class: 'grow', dir: 'ltr', style: { textAlign: 'right' }, text: it.file }),
+      it.system ? h('span', { class: 'tag', text: 'מערכת' }) : h('button', { class: 'btn small danger', text: 'הסרה', onclick: async () => { if (await confirmDialog('להסיר את הקובץ הפגום? עותק יישמר בגיבוי.', 'הסרה')) { await call('health-remove-file', it.file); dupesView(main); } } })));
+    sec('שמות שבורים', r.badNames, (it) => h('li', null, h('div', { class: 'grow' }, h('b', { text: it.fullName }), h('div', { class: 'muted', dir: 'ltr', style: { textAlign: 'right' }, text: it.file }))));
+    sec('רישומים שבורים ב-Windows', r.missingReg, (it) => h('li', null, h('div', { class: 'grow' }, h('b', { text: it.name }), h('div', { class: 'muted', dir: 'ltr', style: { textAlign: 'right' }, text: it.path })),
+      h('button', { class: 'btn small', text: 'מחיקת הרישום', onclick: async () => { await call('health-fix-reg', it.name); dupesView(main); } })));
+    sec('התנגשויות (אותו שם, גרסאות שונות)', r.conflicts, (g) => h('li', null, h('div', { class: 'grow' }, h('b', { text: g[0].fullName }), ...g.map((f) => h('div', { class: 'muted', dir: 'ltr', style: { textAlign: 'right' }, text: `${f.version || ''} · ${f.file}` })))));
+  }).catch((e) => { hst.textContent = e.message; });
+  v.append(h('h2', { text: 'כפילויות', style: { marginTop: '18px' } }), h('p', { class: 'lead', text: 'פונטים שמותקנים יותר מפעם אחת: אותו קובץ בדיוק, או אותו פונט באותה גרסה בשמות קבצים שונים.' }));
   const st = h('p', { class: 'muted', role: 'status', text: 'בודק...' });
   v.append(st);
   let groups;
@@ -621,6 +738,258 @@ function settingsView(main) {
     h('p', { class: 'muted', text: `Fontix ${S.version || ''}` })));
 }
 
+// ---------- specimen: waterfall, OpenType, variable axes, paragraph, glyph inspector ----------
+const OT_NAMES = { liga: 'ליגטורות', dlig: 'ליגטורות נוספות', calt: 'חלופות הקשר', salt: 'חלופות סגנון', swsh: 'סלסולים', smcp: 'קפיטלים קטנים', c2sc: 'גדולות לקפיטלים', onum: 'ספרות ישנות', lnum: 'ספרות בקו אחד', tnum: 'ספרות ברוחב קבוע', pnum: 'ספרות פרופורציונליות', frac: 'שברים', zero: 'אפס עם קו', case: 'סימנים לאותיות גדולות', kern: 'קרנינג', sups: 'עילי', subs: 'תחתי', ordn: 'סדרתי' };
+const specState = { feats: {}, axes: {}, head: 40, body: 16, lh: 1.7 };
+async function specimenView(main) {
+  clear(main);
+  const v = h('div', { class: 'view' });
+  main.append(v);
+  const fam = U.fam && S.famByKey.get(U.fam);
+  if (!fam) { v.append(h('h2', { text: 'פונט נבחר' }), h('p', { class: 'lead', text: 'בחר פונט ברשימה כדי לראות אותו כאן במלואו.' })); return; }
+  const f = S.byId.get(U.face) || fam.rep;
+  const ff = await loadFont(f);
+  const stack = fontStack(ff);
+  if (specState.for !== f.id) { specState.for = f.id; specState.feats = {}; specState.axes = {}; for (const a of f.axes || []) specState.axes[a.tag] = a.def; }
+  const featStr = () => Object.entries(specState.feats).map(([k, on]) => `"${k}" ${on ? 1 : 0}`).join(', ') || 'normal';
+  const varStr = () => Object.entries(specState.axes).map(([k, val]) => `"${k}" ${val}`).join(', ') || 'normal';
+  const live = [];
+  const style = (el) => { el.style.fontFamily = stack; applyPreview(el, { features: featStr(), variations: varStr() }); live.push(el); return el; };
+  const restyle = () => { for (const el of live) applyPreview(el, { features: featStr(), variations: varStr() }); };
+
+  v.append(h('div', { class: 'line', style: { justifyContent: 'space-between' } },
+    h('h2', { text: f.fullName }),
+    h('div', { class: 'line' },
+      h('button', { class: 'btn small', text: 'העתקת שם', onclick: () => copyText(f.fullName, f.id) }),
+      h('button', { class: 'btn small', text: 'קטלוג PDF של הפונט', onclick: () => catalogPdf([fam]) }))));
+
+  // OpenType features
+  const feats = (f.features || []).filter((x) => OT_NAMES[x] || /^ss\d\d$|^cv\d\d$/.test(x));
+  if (feats.length) {
+    const grid = h('div', { class: 'feat-grid' });
+    for (const tag of feats) {
+      const defOn = ['liga', 'calt', 'kern'].includes(tag);
+      const cb = h('input', { type: 'checkbox', id: 'ot-' + tag, checked: specState.feats[tag] !== undefined ? specState.feats[tag] : defOn });
+      cb.onchange = () => { specState.feats[tag] = cb.checked; restyle(); };
+      grid.append(h('label', { for: 'ot-' + tag }, cb, OT_NAMES[tag] || (tag.startsWith('ss') ? 'סט סגנוני ' + +tag.slice(2) : 'חלופת תו ' + +tag.slice(2)), h('code', { text: tag })));
+    }
+    v.append(h('section', { class: 'card spec-sec', 'aria-labelledby': 'h-ot' }, h('h3', { id: 'h-ot', text: 'תכונות OpenType' }), grid));
+  }
+  // variable axes
+  if (f.axes && f.axes.length) {
+    const sec = h('section', { class: 'card spec-sec', 'aria-labelledby': 'h-var' }, h('h3', { id: 'h-var', text: 'פונט משתנה' }));
+    const AX = { wght: 'עובי', wdth: 'רוחב', slnt: 'נטייה', ital: 'נטוי', opsz: 'גודל אופטי', GRAD: 'משקל דק' };
+    for (const a of f.axes) {
+      const out = h('output', { text: String(Math.round(specState.axes[a.tag])) });
+      const r = h('input', { type: 'range', min: a.min, max: a.max, step: a.max - a.min > 10 ? 1 : 0.1, value: specState.axes[a.tag], id: 'ax-' + a.tag, 'aria-label': AX[a.tag] || a.name || a.tag });
+      r.oninput = () => { specState.axes[a.tag] = +r.value; out.textContent = String(Math.round(+r.value * 10) / 10); restyle(); };
+      sec.append(h('div', { class: 'axis' }, h('label', { for: 'ax-' + a.tag, text: `${AX[a.tag] || a.name || a.tag} (${a.tag})` }), r, out));
+    }
+    v.append(sec);
+  }
+  // waterfall
+  const wf = h('div', { class: 'waterfall' });
+  const text = previewText(fam).split('\n')[0];
+  for (const sz of [10, 12, 14, 16, 18, 24, 32, 40, 48, 64, 80, 96, 120]) wf.append(h('div', { class: 'wl' }, h('span', { class: 'sz', text: String(sz) }), style(h('span', { dir: 'auto', style: { fontSize: sz + 'px' }, text }))));
+  v.append(h('section', { class: 'card spec-sec', 'aria-labelledby': 'h-wf' }, h('h3', { id: 'h-wf', text: 'מפל גדלים' }), wf));
+  // paragraph
+  const heb = fam.hasHebrew;
+  const headEl = style(h('div', { dir: 'auto', text: heb ? 'כותרת ראשית בפונט הנבחר' : 'A headline set in this typeface' }));
+  const bodyEl = style(h('p', { dir: 'auto', style: { margin: '6px 0 0' }, text: heb
+    ? 'זה טקסט לדוגמה שמראה איך הפונט נראה בפסקה ארוכה. אפשר לבדוק את הקריאות, את המרווח בין השורות ואת הצבע הכללי של הטקסט על המסך, לפני שבוחרים אותו לעבודה. כתוביות, שלטים בקומיקס וכותרות בטריילר דורשים דברים שונים מאותו פונט.'
+    : 'This is sample copy that shows how the typeface reads in a longer paragraph. Check legibility, line spacing and the overall texture of the text before choosing it for a project.' }));
+  const sizeIn = (id, label, key, min, max, step) => {
+    const i = h('input', { type: 'number', class: 'field', id, min, max, step: step || 1, value: specState[key], style: { width: '80px' } });
+    i.oninput = () => { if (+i.value) { specState[key] = +i.value; paint(); } };
+    return [h('label', { for: id, text: label }), i];
+  };
+  const paint = () => { headEl.style.fontSize = specState.head + 'px'; bodyEl.style.fontSize = specState.body + 'px'; bodyEl.style.lineHeight = specState.lh; };
+  paint();
+  v.append(h('section', { class: 'card spec-sec', 'aria-labelledby': 'h-par' }, h('h3', { id: 'h-par', text: 'תצוגת פסקה' }),
+    h('div', { class: 'line' }, ...sizeIn('p-h', 'כותרת', 'head', 12, 120), ...sizeIn('p-b', 'טקסט', 'body', 8, 48), ...sizeIn('p-lh', 'מרווח שורות', 'lh', 1, 3, 0.05)), headEl, bodyEl));
+  // glyph inspector
+  const gsec = h('section', { class: 'card spec-sec', 'aria-labelledby': 'h-gl' }, h('h3', { id: 'h-gl', text: 'בוחן אות' }));
+  v.append(gsec);
+  let code = U.glyph;
+  if (!code) code = heb ? 0x05E9 : 0x61;
+  const gIn = h('input', { class: 'field', id: 'g-in', dir: 'auto', maxlength: '2', value: String.fromCodePoint(code), style: { width: '70px', flex: 'none', minWidth: '0', fontSize: '20px' }, 'aria-label': 'תו לבדיקה' });
+  const gOut = h('div');
+  gsec.append(h('div', { class: 'line' }, h('label', { for: 'g-in', text: 'תו:' }), gIn, h('span', { class: 'muted', text: 'או לחיצה על תו במפת התווים' })), gOut);
+  const drawGlyph = async (c) => {
+    clear(gOut);
+    let g;
+    try { g = await api.call('glyph-info', f.id, c); } catch (e) { gOut.append(h('p', { class: 'field-error', text: e.message })); return; }
+    const upm = g.unitsPerEm, asc = g.ascent, desc = g.descent;
+    const W = Math.max(g.advance, upm * 0.6), H = asc - desc;
+    const pad = upm * 0.1;
+    const vb = `${-pad} ${-asc - pad} ${W + pad * 2} ${H + pad * 2}`;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', vb); svg.setAttribute('width', '300'); svg.setAttribute('height', String(Math.round(300 * (H + pad * 2) / (W + pad * 2))));
+    svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', `התו ${String.fromCodePoint(c)} עם קווי מדידה`);
+    svg.style.direction = 'ltr';
+    const line = (y, col, label) => {
+      const l = document.createElementNS(ns, 'line'); l.setAttribute('x1', -pad); l.setAttribute('x2', W + pad); l.setAttribute('y1', -y); l.setAttribute('y2', -y);
+      l.setAttribute('stroke', col); l.setAttribute('stroke-width', upm / 300); l.setAttribute('stroke-dasharray', upm / 60); svg.append(l);
+      const t = document.createElementNS(ns, 'text'); t.setAttribute('x', -pad + upm * 0.01); t.setAttribute('y', -y - upm * 0.015); t.setAttribute('fill', col); t.setAttribute('font-size', upm * 0.045); t.textContent = label; svg.append(t);
+    };
+    if (g.capHeight) line(g.capHeight, '#4d8ff0', 'גובה גדולה');
+    if (g.xHeight) line(g.xHeight, '#6fbf73', 'גובה x');
+    line(0, '#f2785a', 'קו בסיס');
+    const adv = document.createElementNS(ns, 'rect'); adv.setAttribute('x', 0); adv.setAttribute('y', -asc); adv.setAttribute('width', g.advance); adv.setAttribute('height', H);
+    adv.setAttribute('fill', 'none'); adv.setAttribute('stroke', '#55555c'); adv.setAttribute('stroke-width', upm / 400); svg.append(adv);
+    const p = document.createElementNS(ns, 'path'); p.setAttribute('d', g.path); p.setAttribute('fill', U.fg || '#f0f0f2'); p.setAttribute('transform', 'scale(1,-1)'); svg.append(p);
+    const hex = 'U+' + c.toString(16).toUpperCase().padStart(4, '0');
+    gOut.append(h('div', { class: 'glyph-box' }, svg, h('div', { style: { lineHeight: '2' } },
+      h('div', { style: { fontSize: '22px' }, text: `${String.fromCodePoint(c)} · ${hex}` }),
+      h('div', { class: 'muted', text: 'שם בפונט: ' + (g.name || '-') }),
+      h('div', { class: 'muted', text: `רוחב: ${g.advance} מתוך ${upm} יחידות` }),
+      g.capHeight ? h('div', { class: 'muted', text: `גובה גדולה ${g.capHeight} · גובה x ${g.xHeight || '-'}` }) : null,
+      h('div', { class: 'line' },
+        h('button', { class: 'btn small', text: 'העתקת התו', onclick: () => copyText(String.fromCodePoint(c)) }),
+        h('button', { class: 'btn small', text: 'העתקת הקוד', onclick: () => copyText(hex) })))));
+  };
+  gIn.addEventListener('input', () => { const c = gIn.value.codePointAt(0); if (c) { U.glyph = c; drawGlyph(c); } });
+  drawGlyph(code);
+}
+
+// ---------- smart library dialog ----------
+function smartDialog(existing) {
+  const r = (existing && existing.rules) || {};
+  const prev = document.activeElement;
+  const name = h('input', { class: 'field', id: 'sm-name', value: existing ? existing.name : '' });
+  const heb = h('input', { type: 'checkbox', id: 'sm-heb', checked: !!r.hebrew });
+  const cat = h('select', { class: 'field select', id: 'sm-cat' }, h('option', { value: '', text: 'הכל' }), ...Object.entries(CATEGORIES).map(([k, v]) => h('option', { value: k, text: v })));
+  cat.value = r.category || '';
+  const lang = h('select', { class: 'field select', id: 'sm-lang' }, h('option', { value: '', text: 'הכל' }), ...Object.entries(LANG_NAMES).map(([k, v]) => h('option', { value: k, text: v })));
+  lang.value = r.language || '';
+  const rate = h('select', { class: 'field select', id: 'sm-rate' }, ...[0, 1, 2, 3, 4, 5].map((n) => h('option', { value: String(n), text: n ? `${n} ומעלה` : 'בלי' })));
+  rate.value = String(r.minRating || 0);
+  const fav = h('input', { type: 'checkbox', id: 'sm-fav', checked: !!r.favorite });
+  const vari = h('input', { type: 'checkbox', id: 'sm-var', checked: !!r.variable });
+  const tag = h('select', { class: 'field select', id: 'sm-tag' }, h('option', { value: '', text: 'בלי' }), ...allTags().map(([t]) => h('option', { value: t, text: t })));
+  tag.value = r.tag || '';
+  const sources = [...new Set(Object.values(S.sources).map((x) => x.site).filter(Boolean))];
+  const src = h('select', { class: 'field select', id: 'sm-src' }, h('option', { value: '', text: 'הכל' }), ...sources.map((x) => h('option', { value: x, text: x })));
+  src.value = r.source || '';
+  const err = h('div', { class: 'field-error', role: 'alert' });
+  const count = h('p', { class: 'muted', role: 'status' });
+  const rules = () => ({ hebrew: heb.checked, category: cat.value, language: lang.value, minRating: +rate.value, favorite: fav.checked, variable: vari.checked, tag: tag.value, source: src.value });
+  const upd = () => { count.textContent = `${S.families.filter((f) => matchesSmart(f, rules())).length} משפחות מתאימות`; };
+  const save = h('button', { class: 'btn primary', text: 'שמירה' });
+  const cancel = h('button', { class: 'btn', text: 'ביטול' });
+  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sm-title', style: { width: 'min(560px, 92vw)' } },
+    h('h2', { id: 'sm-title', style: { margin: 0, fontSize: '1.2em' }, text: existing ? 'עריכת ספרייה חכמה' : 'ספרייה חכמה חדשה' }),
+    h('div', { class: 'settings-grid', style: { gridTemplateColumns: '130px 1fr' } },
+      h('label', { for: 'sm-name', text: 'שם' }), name,
+      h('label', { for: 'sm-heb', text: 'תומך בעברית' }), heb,
+      h('label', { for: 'sm-cat', text: 'קטגוריה' }), cat,
+      h('label', { for: 'sm-lang', text: 'שפה' }), lang,
+      h('label', { for: 'sm-rate', text: 'דירוג' }), rate,
+      h('label', { for: 'sm-fav', text: 'רק מועדפים' }), fav,
+      h('label', { for: 'sm-var', text: 'רק פונטים משתנים' }), vari,
+      h('label', { for: 'sm-tag', text: 'תגית' }), tag,
+      h('label', { for: 'sm-src', text: 'מקור' }), src),
+    count, err, h('div', { class: 'modal-actions' }, save, cancel));
+  const back = h('div', { class: 'modal-back' }, box);
+  const close = () => { back.remove(); if (prev) prev.focus(); };
+  for (const el of [heb, cat, lang, rate, fav, vari, tag, src]) el.addEventListener('change', upd);
+  name.addEventListener('input', () => { err.textContent = ''; });
+  save.onclick = async () => {
+    if (!name.value.trim()) { err.textContent = 'צריך לתת שם לספרייה'; name.focus(); return; }
+    const id = await call('smart-save', { id: existing && existing.id, name: name.value.trim(), rules: rules() });
+    close(); selectLib('smart:' + id);
+  };
+  cancel.onclick = close;
+  back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  document.body.append(back);
+  upd(); name.focus();
+}
+
+// ---------- command palette (Ctrl+K) ----------
+function palette() {
+  if (document.getElementById('palette-in')) return;
+  const prev = document.activeElement;
+  const tabs = [['library', 'הספרייה'], ['specimen', 'פונט נבחר'], ['catalog', 'קטלוגים'], ['web', 'מהרשת'], ['identify', 'זיהוי מתמונה'], ['scan', 'סריקת קובץ'], ['compare', 'השוואה'], ['dupes', 'תקינות'], ['settings', 'הגדרות']];
+  const base = [
+    ...tabs.map(([k, n]) => ({ label: 'מעבר ל' + n, kind: 'מסך', run: () => setTab(k) })),
+    { label: 'הוספת פונטים מקבצים', kind: 'פעולה', run: () => call('install-dialog', null) },
+    { label: 'הוספת תיקיית פונטים', kind: 'פעולה', run: () => call('install-folder-dialog', null) },
+    { label: 'ספרייה חדשה', kind: 'פעולה', run: async () => { const n = await promptDialog('שם לספרייה החדשה'); if (n) { const id = await call('library-create', n); selectLib(id); } } },
+    { label: 'ספרייה חכמה חדשה', kind: 'פעולה', run: () => smartDialog(null) },
+    { label: 'קטלוג PDF של התצוגה הנוכחית', kind: 'פעולה', run: () => catalogPdf() },
+    { label: 'סריקה מחדש של הפונטים המותקנים', kind: 'פעולה', run: () => call('reindex') },
+    { label: 'פתיחת דפדפן הפונטים', kind: 'פעולה', run: () => call('open-browser', '') },
+    { label: 'עברית בלבד: הפעלה או כיבוי', kind: 'פעולה', run: () => document.getElementById('hebrew-only').click() },
+    ...S.libraries.map((l) => ({ label: 'ספרייה: ' + l.name, kind: 'ספרייה', run: () => selectLib(l.id) })),
+    ...(S.smartLibs || []).map((l) => ({ label: 'ספרייה חכמה: ' + l.name, kind: 'ספרייה', run: () => selectLib('smart:' + l.id) }))
+  ];
+  const input = h('input', { class: 'field', id: 'palette-in', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'palette-list', 'aria-autocomplete': 'list', placeholder: 'מה לעשות? פעולה, מסך, ספרייה או שם פונט' });
+  const ul = h('ul', { id: 'palette-list', role: 'listbox', 'aria-label': 'תוצאות' });
+  const box = h('div', { class: 'modal palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'לוח פקודות' }, input, ul);
+  const back = h('div', { class: 'modal-back', style: { alignItems: 'start', paddingTop: '12vh' } }, box);
+  let items = [], sel = 0;
+  const close = () => { back.remove(); if (prev && prev.isConnected) prev.focus(); };
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    items = base.filter((x) => !q || x.label.toLowerCase().includes(q));
+    if (q.length >= 2) {
+      for (const fam of S.families) {
+        if (items.length > 40) break;
+        if (fam.name.toLowerCase().includes(q) || (fam.hebrewName || '').includes(input.value.trim())) {
+          items.push({ label: fam.name, kind: 'פונט', run: () => { setTab('library'); selectFace(fam.rep.id); } });
+          items.push({ label: 'העתקת השם ' + fam.rep.fullName, kind: 'פונט', run: () => copyText(fam.rep.fullName, fam.rep.id) });
+        }
+      }
+    }
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    clear(ul);
+    items.slice(0, 60).forEach((it, i) => {
+      const li = h('li', { role: 'option', id: 'pal-' + i, 'aria-selected': String(i === sel) }, h('span', { text: it.label }), h('span', { class: 'k', text: it.kind }));
+      li.onclick = () => { close(); it.run(); };
+      ul.append(li);
+    });
+    input.setAttribute('aria-activedescendant', items.length ? 'pal-' + sel : '');
+    const cur = document.getElementById('pal-' + sel); if (cur) cur.scrollIntoView({ block: 'nearest' });
+  };
+  input.addEventListener('input', () => { sel = 0; draw(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); const it = items[sel]; if (it) { close(); it.run(); } }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  });
+  back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
+  document.body.append(back);
+  draw(); input.focus();
+}
+
+// ---------- PDF catalog ----------
+export async function catalogPdf(fams) {
+  fams = fams || filteredFamilies();
+  if (!fams.length) { toast('אין פונטים בתצוגה הנוכחית', 'warn'); return; }
+  if (fams.length > 300) { if (!(await confirmDialog(`הקטלוג יכלול ${fams.length} משפחות (עמוד לכל אחת). להמשיך?`, 'המשך'))) return; }
+  toast('מכין קטלוג PDF...');
+  const root = clear(document.getElementById('print-root'));
+  root.append(h('div', { class: 'spec page', style: { textAlign: 'center', paddingTop: '30vh' } },
+    h('div', { style: { font: '600 36px "Segoe UI"' }, text: 'קטלוג פונטים' }),
+    h('div', { style: { font: '16px "Segoe UI"', color: '#555', marginTop: '10px' }, text: `${fams.length} משפחות · ${new Date().toLocaleDateString('he-IL')} · Fontix` })));
+  for (const fam of fams) {
+    const ff = fontStack(await loadFont(fam.rep));
+    const heb = fam.hasHebrew;
+    const page = h('div', { class: 'spec page' },
+      h('div', { style: { font: '600 22px "Segoe UI"' }, text: fam.name }),
+      h('div', { class: 'n', text: `${fam.faces.length} סגנונות · ${CATEGORIES[effCategory(fam.rep)] || ''}${fam.hebrewName ? ' · ' + fam.hebrewName : ''}` }),
+      h('div', { dir: 'auto', style: { fontFamily: ff, fontSize: '54px', margin: '18px 0 8px' }, text: heb ? 'אבגדהוזחטיכלמנסעפצקרשת' : 'ABCDEFGHIJKLM' }),
+      h('div', { dir: 'auto', style: { fontFamily: ff, fontSize: '28px' }, text: heb ? 'ךםןףץ 0123456789 ₪ ״ ׳ ־' : 'abcdefghijklmnopqrstuvwxyz 0123456789' }),
+      ...[12, 18, 24, 36].map((sz) => h('div', { dir: 'auto', style: { fontFamily: ff, fontSize: sz + 'px', margin: '6px 0' }, text: heb ? 'דג סקרן שט בים מאוכזב ולפתע מצא חברה' : 'The quick brown fox jumps over the lazy dog' })),
+      ...fam.faces.slice(0, 12).map((x) => h('div', { class: 'n', style: { marginTop: '4px' }, text: `${x.subfamily} · ${x.postscript || ''}` })));
+    root.append(page);
+  }
+  await new Promise((r) => setTimeout(r, 300));
+  await call('save-pdf', fams.length === 1 ? fams[0].name : 'Fontix catalog');
+}
+
 // ---------- export / print ----------
 export async function exportImage(faces, text, size) {
   text = text || U.sample || 'אבג';
@@ -656,6 +1025,8 @@ export async function printSpec(faces, text) {
 
 export const views = {
   library: () => {},
+  specimen: specimenView,
+  smartDialog, palette, catalogPdf,
   catalog: catalogView,
   web: webView,
   identify: identifyView,
