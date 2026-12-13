@@ -1,7 +1,7 @@
 import { api, h, clear, call, toast, loadFont, fontStack, CATEGORIES, LANG_NAMES, SAMPLES, hasHebrew, hasJapanese, representative, weightName, copyFormats, copyText, confirmDialog, promptDialog } from './lib.js';
 import { views } from './views.js';
 import { similar } from './similar.js';
-import { readTextBox, cropTo } from './ocr.js';
+import { readTextBox, readLines, cropTo } from './ocr.js';
 
 // ---------- state ----------
 export const S = { fonts: [], byId: new Map(), families: [], famByKey: new Map(), libraries: [], favorites: [], notes: {}, ratings: {}, recents: [], sources: {}, settings: {}, indexing: false };
@@ -868,33 +868,42 @@ function wire() {
 }
 
 // Photo sent from the phone remote: read the text, then match it (same work as the identify screen).
-async function remoteIdentify({ rid, image }) {
+async function remoteIdentify({ rid, image, auto }) {
   const reply = (r) => api.call('remote-reply', rid, r);
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = image; });
     const k = Math.min(1, 1600 / Math.max(img.width, img.height));
-    let c = document.createElement('canvas');
+    const c = document.createElement('canvas');
     c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const ocr = await readTextBox(c);
-    const text = ocr.text;
-    if (!text) return reply({ error: 'לא נמצא טקסט בתמונה. נסה לסמן רק את הכותרת.' });
-    c = cropTo(c, ocr.box); // compare only the words that were read
-    const local = (await similar.identify(c, text)).slice(0, 8).map((x) => ({ id: x.face.id, name: x.fam.name, fullName: x.face.fullName, score: x.score }));
-    const out = { text, local, heb: [], gf: [] };
+    // automatic: every text line in the photo, biggest first. With a marked area: just that area.
+    let lines;
+    if (auto) lines = await readLines(c, 3);
+    else { const r = await readTextBox(c); lines = r.text ? [r] : []; }
+    if (!lines.length) return reply({ error: 'לא נמצא טקסט בתמונה. נסה לצלם קרוב יותר או לסמן את הכותרת.' });
     const previewUrl = (item, heb) => api.call('catalog-preview-url', item, heb);
     let catalog = null;
     try { catalog = await api.call('catalog'); } catch (_) {}
-    if (catalog) {
-      try { out.gf = (await similar.identifyCatalog(c, text, catalog, previewUrl)).slice(0, 6).map((x) => ({ id: x.item.id, family: x.item.family, score: x.score })); } catch (_) {}
+    const out = { lines: [] };
+    for (const [i, line] of lines.entries()) {
+      const crop = cropTo(c, line.box);
+      const text = line.text;
+      const one = { text, local: [], heb: [], gf: [], hebGf: [] };
+      one.local = (await similar.identify(crop, text)).slice(0, 6).map((x) => ({ id: x.face.id, name: x.fam.name, fullName: x.face.fullName, score: x.score }));
+      if (catalog && i === 0) {
+        try { one.gf = (await similar.identifyCatalog(crop, text, catalog, previewUrl)).slice(0, 5).map((x) => ({ id: x.item.id, family: x.item.family, score: x.score })); } catch (_) {}
+      }
+      if (!hasHebrew(text) && i === 0) {
+        try {
+          const hb = await similar.hebrewForImage(crop, catalog, previewUrl);
+          one.heb = hb.local.slice(0, 5).map((x) => ({ id: x.face.id, name: x.fam.name, fullName: x.face.fullName, score: x.score }));
+          one.hebGf = hb.gf.slice(0, 5).map((x) => ({ id: x.item.id, family: x.item.family, score: x.score }));
+        } catch (_) {}
+      }
+      out.lines.push(one);
     }
-    if (!hasHebrew(text)) {
-      try {
-        const hb = await similar.hebrewForImage(c, catalog, previewUrl);
-        out.heb = hb.local.slice(0, 6).map((x) => ({ id: x.face.id, name: x.fam.name, fullName: x.face.fullName, score: x.score }));
-        out.hebGf = hb.gf.slice(0, 6).map((x) => ({ id: x.item.id, family: x.item.family, score: x.score }));
-      } catch (_) {}
-    }
+    // older phone pages read the first line at the top level
+    Object.assign(out, out.lines[0]);
     reply(out);
   } catch (e) { reply({ error: e.message || 'הזיהוי נכשל' }); }
 }

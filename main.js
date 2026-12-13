@@ -867,13 +867,13 @@ function readBody(req, limit) {
   });
 }
 // Asks the main window (where OCR and shape matching run) to identify a photo.
-function identifyInMain(image) {
+function identifyInMain(image, auto) {
   return new Promise((resolve, reject) => {
     if (!mainWin) createMain();
     const rid = crypto.randomBytes(6).toString('hex');
     const t = setTimeout(() => { remoteWaits.delete(rid); reject(new Error('timeout')); }, 120000);
     remoteWaits.set(rid, (r) => { clearTimeout(t); resolve(r); });
-    const send = () => mainWin.webContents.send('remote-identify', { rid, image });
+    const send = () => mainWin.webContents.send('remote-identify', { rid, image, auto: !!auto });
     if (mainWin.webContents.isLoading()) mainWin.webContents.once('did-finish-load', () => setTimeout(send, 1500)); else send();
   });
 }
@@ -938,7 +938,7 @@ function startRemote() {
       }
       if (api === 'identify') {
         if (!/^data:image\//.test(body.image || '')) return sendJson(res, 400, { error: 'צריך תמונה' });
-        const r = await identifyInMain(body.image);
+        const r = await identifyInMain(body.image, body.auto);
         return sendJson(res, 200, r);
       }
       sendJson(res, 404, { error: 'not found' });

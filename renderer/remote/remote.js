@@ -205,8 +205,8 @@
         cnv.getContext('2d').drawImage(im, 0, 0, cnv.width, cnv.height);
         const box = h('div', { class: 'sel', hidden: true });
         const wrap = h('div', { class: 'shot' }, cnv, box);
-        const go = h('button', { class: 'btn p', text: 'זיהוי' });
-        clear(shot).append(wrap, h('div', { class: 'pad' }, go));
+        const go = h('button', { class: 'btn', text: 'זיהוי של האזור שסימנתי' });
+        clear(shot).append(wrap, h('div', { class: 'pad' }, h('p', { class: 'muted', style: { margin: '0 0 8px' }, text: 'הזיהוי רץ לבד על כל הכותרות בתמונה. אם רוצים רק כותרת אחת, מסמנים אותה באצבע ולוחצים כאן.' }), go));
         let start = null;
         const pos = (t) => { const r = cnv.getBoundingClientRect(); return { x: (t.clientX - r.left) * cnv.width / r.width, y: (t.clientY - r.top) * cnv.height / r.height, r }; };
         cnv.addEventListener('pointerdown', (e) => { start = pos(e); cnv.setPointerCapture(e.pointerId); });
@@ -219,22 +219,27 @@
           Object.assign(box.style, { left: sel.x * k2 + 'px', top: sel.y * k2 + 'px', width: sel.w * k2 + 'px', height: sel.h * k2 + 'px' });
         });
         cnv.addEventListener('pointerup', () => { start = null; if (sel && (sel.w < 12 || sel.h < 8)) { sel = null; box.hidden = true; } });
-        go.onclick = () => identify(go);
+        go.onclick = () => { if (!sel) { toast('צריך קודם לסמן אזור באצבע', true); return; } identify(go, false); };
+        identify(go, true); // automatic: no marking needed
       };
       im.src = url;
     };
-    async function identify(btn) {
+    async function identify(btn, auto) {
       const c = document.createElement('canvas');
-      const r = sel || { x: 0, y: 0, w: cnv.width, h: cnv.height };
+      const r = (!auto && sel) || { x: 0, y: 0, w: cnv.width, h: cnv.height };
       c.width = Math.round(r.w); c.height = Math.round(r.h);
       c.getContext('2d').drawImage(cnv, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
       btn.disabled = true; clear(res);
-      status.textContent = 'המחשב קורא ומזהה... (עד חצי דקה)';
+      status.textContent = auto ? 'המחשב מחפש את הכותרות בתמונה ומזהה... (עד חצי דקה)' : 'המחשב קורא ומזהה... (עד חצי דקה)';
       try {
-        const out = await api('identify', { image: c.toDataURL('image/jpeg', 0.9) });
+        const out = await api('identify', { image: c.toDataURL('image/jpeg', 0.9), auto });
         if (out.error) { status.textContent = out.error; btn.disabled = false; return; }
-        status.textContent = 'נקרא: ' + out.text;
-        showResults(res, out);
+        const lines = out.lines || [out];
+        status.textContent = lines.length > 1 ? `נמצאו ${lines.length} כותרות בתמונה` : 'נקרא: ' + lines[0].text;
+        for (const line of lines) {
+          if (lines.length > 1) res.append(h('h2', { class: 'line-h', text: '״' + line.text + '״' }));
+          showResults(res, line);
+        }
       } catch (e) { status.textContent = e.message; }
       btn.disabled = false;
     }

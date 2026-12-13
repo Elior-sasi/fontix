@@ -52,3 +52,4 @@ h2 { font-size: 1.05em; margin: 16px 14px 6px; }
 .res-head b { overflow-wrap: anywhere; }
 .res.col .pv { white-space: normal; overflow-wrap: anywhere; }
 .res.col .btn.small { flex: 1; }
+.line-h { color: var(--ac); font-size: 1.15em; border-top: 2px solid var(--ln); padding-top: 12px; }

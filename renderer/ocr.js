@@ -75,9 +75,53 @@ export async function readTextBox(canvas) {
   return (b.quality > a.quality ? b : a);
 }
 
+// All separate text lines in a picture, biggest first (titles before small print), up to max.
+export async function readLines(canvas, max) {
+  const w = await getWorker();
+  const k = 1;
+  const ra = (await w.recognize(canvas, {}, { text: true, blocks: true })).data;
+  const rb = (await w.recognize(normalize(canvas), {}, { text: true, blocks: true })).data;
+  const la = splitLines(ra, k, canvas), lb = splitLines(rb, k, canvas);
+  const qa = la.reduce((s, l) => s + l.quality, 0), qb = lb.reduce((s, l) => s + l.quality, 0);
+  return (qb > qa ? lb : la).slice(0, max || 3);
+}
+
+function splitLines(data, k, canvas) {
+  const words = flattenWords(data)
+    .map((x) => ({ text: (x.text || '').replace(/[|_~`'"\u200e\u200f\u202a-\u202e]/g, '').trim(), conf: x.confidence, bbox: x.bbox }))
+    .filter((x) => x.text && x.bbox && x.conf >= 60 && /[A-Za-z\u0590-\u05FF]/.test(x.text));
+  const lines = [];
+  for (const wd of words.sort((p, q) => (p.bbox.y0 + p.bbox.y1) - (q.bbox.y0 + q.bbox.y1))) {
+    const hW = wd.bbox.y1 - wd.bbox.y0, cW = (wd.bbox.y0 + wd.bbox.y1) / 2;
+    const line = lines.find((l) => Math.abs(l.c - cW) < Math.max(l.h, hW) * 0.5 && hW > l.h * 0.5 && hW < l.h * 2);
+    if (line) { line.words.push(wd); line.h = Math.max(line.h, hW); }
+    else lines.push({ c: cW, h: hW, words: [wd] });
+  }
+  const out = [];
+  for (const l of lines) {
+    let ws = l.words;
+    const heb = ws.filter((x) => HEB.test(x.text)).length, lat = ws.length - heb;
+    if (heb && lat) ws = ws.filter((x) => (heb >= lat ? !(LAT.test(x.text) && !HEB.test(x.text) && x.text.length <= 3) : !(HEB.test(x.text) && x.text.length <= 2)));
+    // a "line" of one or two letters is usually noise (icons, buttons)
+    const letters = ws.reduce((s, x) => s + x.text.replace(/[^A-Za-z\u0590-\u05FF]/g, '').length, 0);
+    if (letters < 3) continue;
+    ws.sort((p, q) => (heb >= lat ? q.bbox.x0 - p.bbox.x0 : p.bbox.x0 - q.bbox.x0));
+    const x0 = Math.min(...ws.map((x) => x.bbox.x0)), y0 = Math.min(...ws.map((x) => x.bbox.y0));
+    const x1 = Math.max(...ws.map((x) => x.bbox.x1)), y1 = Math.max(...ws.map((x) => x.bbox.y1));
+    const pad = (y1 - y0) * 0.15;
+    out.push({
+      text: ws.map((x) => x.text).join(' '),
+      box: { x: Math.max(0, (x0 - pad) / k), y: Math.max(0, (y0 - pad) / k), w: Math.min(canvas.width, (x1 - x0 + pad * 2) / k), h: Math.min(canvas.height, (y1 - y0 + pad * 2) / k) },
+      height: y1 - y0,
+      quality: ws.reduce((s, x) => s + x.conf * x.text.length, 0)
+    });
+  }
+  return out.sort((p, q) => q.height - p.height);
+}
+
 function analyze(data, k, canvas) {
   let words = flattenWords(data)
-    .map((x) => ({ text: (x.text || '').replace(/[|_~`'"]/g, '').trim(), conf: x.confidence, bbox: x.bbox }))
+    .map((x) => ({ text: (x.text || '').replace(/[|_~`'"\u200e\u200f\u202a-\u202e]/g, '').trim(), conf: x.confidence, bbox: x.bbox }))
     .filter((x) => x.text && x.bbox);
   if (!words.length) return { text: (data.text || '').replace(/\s+/g, ' ').trim(), box: null, quality: 0 };
   let good = words.filter((x) => x.conf >= 60);
