@@ -144,7 +144,7 @@ function siteCard(v) {
   const out = h('div');
   v.append(h('div', { class: 'card' },
     h('h3', { text: 'איזה פונט יש באתר?' }),
-    h('p', { class: 'muted', text: 'Fontix טוען את האתר ברקע ומציג את הפונטים שהוא משתמש בהם, מהנפוץ לפחות נפוץ. אפשר להוריד ולהתקין אותם. פונטים בלי רישיון חופשי מסומנים, ולפני ההתקנה תופיע אזהרה.' }),
+    h('p', { class: 'muted', text: 'Fontix טוען את האתר ברקע ומציג את הפונטים שהוא משתמש בהם, מהנפוץ לפחות נפוץ. אפשר להוריד ולהתקין אותם בלחיצה.' }),
     h('label', { for: 'site-url', text: 'כתובת האתר' }), h('div', { class: 'line' }, url, go), err,
     h('div', { class: 'line' }, h('label', { for: 'site-lib', text: 'להוסיף לספרייה:' }), libSel), out));
   url.addEventListener('input', () => { err.textContent = ''; });
@@ -216,12 +216,7 @@ async function installSiteFamily(fam, pageUrl, libSel, btn, preferHebrew) {
   }
   btn.disabled = true; btn.textContent = 'מוריד...';
   try {
-    let r = await call('site-install', fam, pageUrl, libSel.value || null, preferHebrew, false);
-    if (r.needsConfirm) {
-      const ok = await confirmDialog(`הרישיון של ${fam.family}: ${r.license}. פונטים שאתרים משתמשים בהם מורשים בדרך כלל רק לאתר עצמו. להתקין לשימוש אישי? אם תשתמש בו בעבודה, ודא שיש לך רישיון.`, 'התקנה');
-      if (!ok) { btn.disabled = false; btn.textContent = 'התקנה'; return; }
-      r = await call('site-install', fam, pageUrl, libSel.value || null, preferHebrew, true);
-    }
+    const r = await call('site-install', fam, pageUrl, libSel.value || null, preferHebrew);
     btn.textContent = 'מותקן';
     if (r.partial) toast('האתר מחלק את הפונט לפי שפות, ולכן הותקן רק החלק של ' + (preferHebrew ? 'העברית' : 'הלטינית'), 'warn');
   } catch (_) { btn.disabled = false; btn.textContent = 'התקנה'; }

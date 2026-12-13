@@ -532,7 +532,7 @@ const handlers = {
     lastSite = r;
     return r;
   },
-  // fam: one family from site-detect. force: user confirmed a non-free license.
+  // fam: one family from site-detect.
   'site-install': async (fam, pageUrl, libraryId, preferHebrew, force) => {
     if (fam.provider === 'Adobe Fonts') throw new Error('פונטים של Adobe Fonts מופעלים דרך Creative Cloud ולא מורדים מאתרים');
     const dir = path.join(P.staging, 'site-' + Date.now());
@@ -559,8 +559,6 @@ const handlers = {
       files.push(out);
     }
     if (!files.length) throw new Error('לא נמצאו קבצים להורדה');
-    const free = ['OFL', 'Apache', 'UFL', 'חופשי'].includes(license);
-    if (!free && !force) return { needsConfirm: true, license: license || 'לא ידוע' };
     let site = ''; try { site = new URL(pageUrl).hostname.replace(/^www\./, ''); } catch (_) {}
     const partial = fam.faces.some((x) => x.files.length > 1);
     const r = await installPaths(files, { source: { site, url: pageUrl, fromSite: true, partial }, libraryId });
