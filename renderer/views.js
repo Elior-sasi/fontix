@@ -242,7 +242,7 @@ function identifyView(main) {
     });
   }
 
-  v.append(h('h2', { text: 'זיהוי פונט מתמונה' }), h('p', { class: 'lead', text: 'מדביקים צילום מסך (Ctrl+V), גוררים תמונה או פותחים קובץ, ומסמנים בעכבר את הכותרת. Fontix קורא את הטקסט לבד (אפשר לתקן אותו) ומשווה את הצורה לכל הפונטים בספרייה וב-Google Fonts.' }));
+  v.append(h('h2', { text: 'זיהוי פונט מתמונה' }), h('p', { class: 'lead', text: 'מדביקים צילום מסך (Ctrl+V) או גוררים תמונה, מכל מסך ב-Fontix. Fontix קורא את הטקסט ומחפש את הפונט הכי מתאים בספרייה וב-Google Fonts. כדי לזהות רק כותרת מסוימת, מסמנים אותה בעכבר והזיהוי רץ שוב.' }));
   const zone = h('div', { class: 'drop-zone', tabindex: '0', role: 'button', 'aria-label': 'אזור להדבקה או גרירה של תמונה. Enter לפתיחת קובץ' }, 'הדבק תמונה, גרור לכאן או לחץ לבחירת קובץ');
   const stage = h('div');
   const text = h('input', { class: 'field', id: 'id-text', dir: 'auto', placeholder: 'נקרא אוטומטית מהתמונה' });
@@ -260,8 +260,9 @@ function identifyView(main) {
       h('div', { class: 'line' }, both, h('label', { for: 'id-gf', text: 'לחפש גם ב-Google Fonts (דורש אינטרנט)' })), prog, status),
     res);
 
-  let img = null, sel = null, cnv = null;
-  const show = (dataUrl) => {
+  let img = null, sel = null, cnv = null, autoRun = false;
+  const show = (dataUrl, auto) => {
+    autoRun = !!auto;
     const im = new Image();
     im.onload = () => {
       img = im;
@@ -289,14 +290,14 @@ function identifyView(main) {
         if (!start) return;
         start = null;
         if (sel && (sel.w < 6 || sel.h < 6)) { sel = null; box.style.display = 'none'; }
-        if (!userTyped) runOcr();
+        if (!userTyped) { autoRun = true; runOcr(); }
       }, { once: false });
       if (!userTyped) runOcr();
       text.focus();
     };
     im.src = dataUrl;
   };
-  const openFile = async () => { const d = await call('open-image-dialog'); if (d) show(d); };
+  const openFile = async () => { const d = await call('open-image-dialog'); if (d) show(d, true); };
   zone.onclick = openFile;
   zone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFile(); } });
   zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
@@ -304,16 +305,17 @@ function identifyView(main) {
   zone.addEventListener('drop', (e) => {
     e.preventDefault(); e.stopPropagation(); zone.classList.remove('over');
     const f = e.dataTransfer.files[0];
-    if (f && f.type.startsWith('image/')) { const r = new FileReader(); r.onload = () => show(r.result); r.readAsDataURL(f); }
+    if (f && f.type.startsWith('image/')) { const r = new FileReader(); r.onload = () => show(r.result, true); r.readAsDataURL(f); }
   });
   const onPaste = async (e) => {
     if (U.tab !== 'identify') { document.removeEventListener('paste', onPaste); return; }
     const item = [...(e.clipboardData || {}).items || []].find((i) => i.type.startsWith('image/'));
-    if (item) { e.preventDefault(); const r = new FileReader(); r.onload = () => show(r.result); r.readAsDataURL(item.getAsFile()); return; }
+    if (item) { e.preventDefault(); const r = new FileReader(); r.onload = () => show(r.result, true); r.readAsDataURL(item.getAsFile()); return; }
     if (document.activeElement === text) return;
-    const d = await api.call('clipboard-image'); if (d) show(d);
+    const d = await api.call('clipboard-image'); if (d) show(d, true);
   };
   document.addEventListener('paste', onPaste);
+  if (U.pendingImage) { const d = U.pendingImage; U.pendingImage = null; show(d, true); }
   text.addEventListener('input', () => { err.textContent = ''; userTyped = !!text.value; });
   const cropNow = () => {
     const crop = document.createElement('canvas');
@@ -331,7 +333,10 @@ function identifyView(main) {
     try {
       const t = await readText(cropNow());
       if (my !== ocrRun) return;
-      if (t) { text.value = t; userTyped = false; ocrStatus.textContent = 'הטקסט נקרא. אפשר לתקן אותו לפני הזיהוי.'; }
+      if (t) {
+        text.value = t; userTyped = false; ocrStatus.textContent = 'הטקסט נקרא. אפשר לתקן אותו לפני הזיהוי.';
+        if (autoRun) { autoRun = false; go.click(); }
+      }
       else ocrStatus.textContent = 'לא הצלחתי לקרוא טקסט. אפשר להקליד אותו.';
     } catch (e) { if (my === ocrRun) ocrStatus.textContent = 'הקריאה האוטומטית נכשלה. אפשר להקליד את הטקסט.'; }
   };
@@ -352,6 +357,7 @@ function identifyView(main) {
       for (const x of local) ul.append(resultRow(x.face, x.score, x.fam.name, t));
       if (!local.length) card.append(h('p', { class: 'muted', text: 'לא נמצאו פונטים מתאימים' }));
       card.append(ul); res.append(card);
+      card.scrollIntoView({ block: 'start', behavior: document.body.classList.contains('rm') ? 'auto' : 'smooth' });
       if (both.checked) {
         status.textContent = 'משווה ל-Google Fonts...';
         try {

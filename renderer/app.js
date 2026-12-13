@@ -79,7 +79,11 @@ export function filteredFamilies() {
     const order = [];
     for (const r of S.recents) { const f = S.byId.get(r.id); if (f) { const k = (f.family || f.fullName).toLowerCase(); if (!order.includes(k)) order.push(k); } }
     list = order.map((k) => S.famByKey.get(k)).filter(Boolean);
-  } else if (U.lib === 'user') list = list.filter((f) => !f.system);
+  } else if (U.lib.startsWith('cat:')) {
+    const c = U.lib.slice(4);
+    list = list.filter((f) => f.faces.some((x) => effCategory(x) === c));
+  } else if (U.lib === 'auto-hebrew') list = list.filter((f) => f.hasHebrew);
+  else if (U.lib === 'user') list = list.filter((f) => !f.system);
   else if (U.lib === 'system') list = list.filter((f) => f.system);
   else if (isUserLib(U.lib)) {
     const ids = new Set(S.libraries.find((l) => l.id === U.lib).fontIds);
@@ -139,6 +143,8 @@ function renderStatus() {
 }
 
 function libName(id) {
+  if (id.startsWith('cat:')) return CATEGORIES[id.slice(4)] || '';
+  if (id === 'auto-hebrew') return 'תומכים בעברית';
   return { all: 'כל הפונטים', favorites: 'מועדפים', recents: 'אחרונים', user: 'הותקנו על ידי', system: 'פונטי מערכת' }[id] || (S.libraries.find((l) => l.id === id) || {}).name || '';
 }
 
@@ -170,7 +176,14 @@ function renderLibs() {
     return li;
   };
   for (const [id, name, cnt] of fixed) ul.append(item(id, name, cnt));
-  ul.append(h('li', { class: 'sep', role: 'presentation', 'aria-hidden': 'true' }));
+  // automatic libraries: filled by the auto classification (and corrections)
+  ul.append(h('li', { class: 'sub-h', role: 'presentation', text: 'סיווג אוטומטי' }));
+  ul.append(item('auto-hebrew', 'תומכים בעברית', counts((f) => f.hasHebrew)));
+  for (const [cat, name] of Object.entries(CATEGORIES)) {
+    const n = counts((f) => f.faces.some((x) => effCategory(x) === cat));
+    if (n) ul.append(item('cat:' + cat, name, n));
+  }
+  ul.append(h('li', { class: 'sub-h', role: 'presentation', text: 'הספריות שלי' }));
   for (const l of S.libraries) {
     const fams = new Set(l.fontIds.map((id) => S.byId.get(id)).filter(Boolean).map((f) => (f.family || f.fullName).toLowerCase()));
     const more = h('button', { class: 'lib-more', 'aria-label': `פעולות לספרייה ${l.name}`, text: '⋯', tabindex: '-1', onclick: (e) => libMenu(e, l) });
@@ -693,8 +706,22 @@ function wire() {
 
   // drop files to install
   document.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  const identifyImage = (fileOrBlob) => {
+    const r = new FileReader();
+    r.onload = () => { U.pendingImage = r.result; setTab('identify'); };
+    r.readAsDataURL(fileOrBlob);
+  };
+  document.addEventListener('paste', (e) => {
+    if (U.tab === 'identify') return; // that screen handles paste itself
+    const a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) return;
+    const item = [...((e.clipboardData || {}).items || [])].find((i) => i.type.startsWith('image/'));
+    if (item) { e.preventDefault(); identifyImage(item.getAsFile()); }
+  });
   document.addEventListener('drop', (e) => {
     if (!e.dataTransfer.files.length) return;
+    const img = [...e.dataTransfer.files].find((f) => f.type.startsWith('image/'));
+    if (img && U.tab !== 'scan') { e.preventDefault(); identifyImage(img); return; }
     if (U.tab === 'identify' || U.tab === 'scan') return; // handled by those views
     e.preventDefault();
     const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
