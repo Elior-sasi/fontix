@@ -9,7 +9,7 @@ async function call(name, ...args) {
 contextBridge.exposeInMainWorld('fontix', {
   call,
   on: (channel, fn) => {
-    const allowed = ['state-changed', 'toast', 'index-progress', 'quick-open', 'select-font', 'browser-go'];
+    const allowed = ['state-changed', 'toast', 'index-progress', 'quick-open', 'select-font', 'browser-go', 'detect-site'];
     if (!allowed.includes(channel)) return () => {};
     const h = (_e, payload) => fn(payload);
     ipcRenderer.on(channel, h);

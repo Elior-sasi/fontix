@@ -1,7 +1,7 @@
 {
   "name": "fontix",
   "productName": "Fontix",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "ספריית פונטים עברית ל-Windows",
   "author": "אליאור מצליח סאסי",
   "main": "main.js",
@@ -11,23 +11,31 @@
     "test": "node test/engine.test.js",
     "icon": "node build/make-icon.js",
     "dist": "electron-builder --win nsis --publish never",
-    "release": "electron-builder --win nsis --publish always"
+    "release": "electron-builder --win nsis --publish always",
+    "vendor": "node build/vendor.js"
   },
   "dependencies": {
     "adm-zip": "^0.5.16",
     "electron-updater": "^6.3.9",
-    "fontkit": "^2.0.4"
+    "fontkit": "^2.0.4",
+    "wawoff2": "^2.0.1"
   },
   "devDependencies": {
     "@fontsource/rubik": "^5.1.0",
     "@resvg/resvg-js": "^2.6.2",
     "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "tesseract.js": "^7.0.0",
+    "@tesseract.js-data/heb": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0"
   },
   "build": {
     "appId": "com.eliorsasi.fontix",
     "productName": "Fontix",
-    "directories": { "output": "dist", "buildResources": "build" },
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
     "files": [
       "main.js",
       "preload.js",
@@ -46,11 +54,18 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "shortcutName": "Fontix",
-      "installerLanguages": ["he_IL"],
+      "installerLanguages": [
+        "he_IL"
+      ],
       "language": "1037"
     },
     "publish": [
-      { "provider": "github", "owner": "Elior-sasi", "repo": "fontix-releases", "releaseType": "release" }
+      {
+        "provider": "github",
+        "owner": "Elior-sasi",
+        "repo": "fontix-releases",
+        "releaseType": "release"
+      }
     ]
   }
 }

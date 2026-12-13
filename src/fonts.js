@@ -58,6 +58,17 @@ function hebrewName(font) {
   return null;
 }
 
+// Compact list of code point ranges the face covers: [[start, end], ...]
+function cmapRanges(font) {
+  const set = (font.characterSet || []).slice().sort((a, b) => a - b);
+  const out = [];
+  for (const c of set) {
+    const last = out[out.length - 1];
+    if (last && c === last[1] + 1) last[1] = c; else out.push([c, c]);
+  }
+  return out.length > 3000 ? out.slice(0, 3000) : out;
+}
+
 function coverage(font, codes) {
   let n = 0;
   for (const c of codes) if (font.hasGlyphForCodePoint(c)) n++;
@@ -179,6 +190,7 @@ function describe(font, file, index, extra) {
     hebrew: heb,
     hasHebrew: heb.lettersCount >= 20,
     languages: languages(font),
+    ranges: cmapRanges(font),
     category: cls.category,
     categoryConfidence: cls.confidence,
     ...(extra || {})

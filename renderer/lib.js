@@ -84,15 +84,17 @@ export function loadFont(font) {
 }
 
 const urlLoaded = new Map();
-export function loadUrlFont(key, url) {
+// Remote fonts are fetched by the main process (no CORS/CSP issues) and loaded from bytes.
+export function loadUrlFont(key, url, referer) {
   if (urlLoaded.has(key)) return urlLoaded.get(key);
   const p = new Promise((resolve) => {
     queue.push(async () => {
       try {
-        const ff = new FontFace('fxu-' + key, `url(${url})`);
+        const buf = await api.call('fetch-font', url, referer || null);
+        const ff = new FontFace('fxu-' + key.replace(/[^\w-]/g, '_'), buf);
         await ff.load();
         document.fonts.add(ff);
-        resolve('fxu-' + key);
+        resolve(ff.family);
       } catch (_) { resolve(null); }
     });
     pump();

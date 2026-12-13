@@ -26,7 +26,7 @@ class Store {
 }
 
 const DEFAULT_DB = {
-  version: 1,
+  version: 2,
   fonts: {},            // id -> face description (installed fonts index)
   libraries: [
     { id: 'subs', name: 'כתוביות', fontIds: [] },
@@ -51,7 +51,11 @@ const DEFAULT_DB = {
     hebrewOnly: false,
     driveClientId: '',
     driveAutoBackup: true,
-    lastBackup: 0
+    lastBackup: 0,
+    runInBackground: true,
+    startWithWindows: false,
+    watchEnabled: false,
+    watchFolder: ''
   }
 };
 

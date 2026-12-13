@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const AdmZip = require('adm-zip');
 const { isFontFile } = require('./fonts');
+const sfnt = require('./sfnt');
 
 let fetchImpl = globalThis.fetch;
 function setFetch(f) { fetchImpl = f; }
@@ -37,7 +38,6 @@ async function scanPage(pageUrl) {
     const looksDownload = /\bdownload\b/i.test(attrs) || /(download|הורד|להורדה)/i.test(label) || /\/(download|dl)(\/|\?|$)/i.test(href);
     if (!isFile && !looksDownload) continue;
     const kind = isFile ? (href.match(DL_EXT)[1].toLowerCase()) : 'link';
-    if (kind === 'woff' || kind === 'woff2') continue; // web formats: not installable as-is
     if (!found.has(href)) found.set(href, { url: href, label: label.slice(0, 120), kind });
   }
   return [...found.values()];
@@ -60,7 +60,7 @@ async function downloadToDir(url, dir, referer) {
   const res = await fetchImpl(url, { headers: { 'User-Agent': UA, ...(referer ? { Referer: referer } : {}) } });
   if (!res.ok) throw new Error(`ההורדה נכשלה (${res.status})`);
   const buf = Buffer.from(await res.arrayBuffer());
-  let name = safeName(filenameFrom(res, url));
+  const name = safeName(filenameFrom(res, url));
   return saveBuffer(buf, name, dir);
 }
 
@@ -74,31 +74,45 @@ function sniff(buf) {
   return null;
 }
 
-function saveBuffer(buf, name, dir) {
+const WEB_FONT = /\.(woff2?)$/i;
+const WEB_DIR = /(^|\/)(web|webfonts?|web-fonts?)\//i;
+
+// Saves a downloaded buffer; ZIPs are extracted and WOFF/WOFF2 converted. Returns font paths.
+async function saveBuffer(buf, name, dir) {
   const kind = sniff(buf);
   if (kind === 'zip') return extractZip(buf, dir);
-  if (!kind || kind === 'woff') return [];
-  if (!isFontFile(name)) name = name.replace(/\.[^.]*$/, '') + '.' + kind;
+  if (!kind) return [];
   fs.mkdirSync(dir, { recursive: true });
-  const p = path.join(dir, name);
-  fs.writeFileSync(p, buf);
+  let data = buf;
+  if (kind === 'woff') {
+    data = await sfnt.toSfnt(buf);
+    name = name.replace(/\.(woff2?|[^.]*)$/i, '') + (sfnt.kind(data) === 'otf' ? '.otf' : '.ttf');
+  } else if (!isFontFile(name)) {
+    name = name.replace(/\.[^.]*$/, '') + '.' + kind;
+  }
+  const p = path.join(dir, safeName(name));
+  fs.writeFileSync(p, data);
   return [p];
 }
 
-function extractZip(buf, dir) {
+async function extractZip(buf, dir) {
   const out = [];
   fs.mkdirSync(dir, { recursive: true });
   const zip = new AdmZip(buf);
-  for (const e of zip.getEntries()) {
-    if (e.isDirectory) continue;
+  const entries = zip.getEntries().filter((e) => !e.isDirectory && !e.entryName.includes('__MACOSX') && !path.basename(e.entryName).startsWith('._'));
+  const desktop = entries.filter((e) => isFontFile(e.entryName) && !WEB_DIR.test(e.entryName));
+  for (const e of entries) {
     const base = path.basename(e.entryName);
-    if (base.startsWith('._') || e.entryName.includes('__MACOSX')) continue;
     const data = e.getData();
-    if (/\.zip$/i.test(base)) { out.push(...extractZip(data, dir)); continue; }
-    if (!isFontFile(base)) continue;
-    const p = path.join(dir, safeName(base));
-    fs.writeFileSync(p, data);
-    out.push(p);
+    if (/\.zip$/i.test(base)) { out.push(...await extractZip(data, dir)); continue; }
+    if (desktop.length && WEB_DIR.test(e.entryName)) continue; // web copies of fonts already in the package
+    if (isFontFile(base)) {
+      const p = path.join(dir, safeName(base));
+      fs.writeFileSync(p, data);
+      out.push(p);
+    } else if (WEB_FONT.test(base) && !desktop.length) {
+      out.push(...await saveBuffer(data, base, dir));
+    }
   }
   return out;
 }
@@ -156,4 +170,47 @@ async function downloadGoogleFamily(item, dir) {
   throw new Error('לא נמצאו קבצי התקנה מלאים למשפחה הזו');
 }
 
-module.exports = { scanPage, downloadToDir, saveBuffer, extractZip, catalog, previewUrl, downloadGoogleFamily, setFetch, sniff };
+// ---- Fontshare ----
+let fontshareCache = null;
+async function fontshareCatalog(cacheFile) {
+  if (fontshareCache) return fontshareCache;
+  try {
+    const st = fs.statSync(cacheFile);
+    if (Date.now() - st.mtimeMs < 24 * 3600 * 1000) { fontshareCache = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); return fontshareCache; }
+  } catch (_) {}
+  const all = [];
+  for (let page = 1; page < 20; page++) {
+    const res = await fetchImpl(`https://api.fontshare.com/v2/fonts?limit=100&page=${page}`, { headers: { 'User-Agent': UA } });
+    if (!res.ok) break;
+    const j = await res.json();
+    all.push(...j.fonts);
+    if (!j.has_more) break;
+  }
+  if (!all.length) throw new Error('לא ניתן לטעון את הקטלוג של Fontshare');
+  const catMap = (c) => {
+    c = (c || '').toLowerCase();
+    if (c.includes('blackletter')) return 'blackletter';
+    if (c.includes('script') || c.includes('handwritten')) return 'handwriting';
+    if (c.includes('display') && !c.includes('sans') && !c.includes('serif')) return 'display';
+    if (c.includes('mono')) return 'monospace';
+    if (c.includes('serif') && !c.includes('sans') || c.includes('slab')) return 'serif';
+    return 'sans';
+  };
+  fontshareCache = all.map((f) => {
+    const reg = (f.styles || []).find((x) => x.default) || (f.styles || [])[0] || {};
+    return {
+      id: 'fs-' + f.slug, slug: f.slug, family: f.name, category: catMap(f.category), rawCategory: f.category,
+      license: f.license_type === 'sil_ofl' ? 'OFL' : 'ITF Free Font License', styles: (f.styles || []).length,
+      variable: (f.styles || []).some((x) => x.is_variable), script: f.script,
+      preview: reg.file ? 'https:' + reg.file + '.woff2' : null, subsets: [f.script || 'latin'], type: 'fontshare'
+    };
+  });
+  try { fs.mkdirSync(path.dirname(cacheFile), { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(fontshareCache)); } catch (_) {}
+  return fontshareCache;
+}
+
+async function downloadFontshare(item, dir) {
+  return downloadToDir(`https://api.fontshare.com/v2/fonts/download/${encodeURIComponent(item.slug)}`, dir);
+}
+
+module.exports = { fontshareCatalog, downloadFontshare, scanPage, downloadToDir, saveBuffer, extractZip, catalog, previewUrl, downloadGoogleFamily, setFetch, sniff };

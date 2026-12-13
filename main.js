@@ -1,5 +1,6 @@
 // Fontix - main process
-const { app, BrowserWindow, ipcMain, dialog, clipboard, shell, globalShortcut, session, nativeImage, net, Menu, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, clipboard, shell, globalShortcut, session, nativeImage, net, Menu, safeStorage, protocol, Tray } = require('electron');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -10,9 +11,15 @@ const installer = require('./src/install');
 const web = require('./src/web');
 const scanner = require('./src/scanfile');
 const drive = require('./src/drive');
+const sitefonts = require('./src/sitefonts');
+const sfnt = require('./src/sfnt');
 const { Store, DEFAULT_DB } = require('./src/store');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
+const APP_URL = 'app://fontix/';
+function appUrl(rel, query) { const u = new URL(rel, APP_URL); if (query) for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v); return u.toString(); }
 
 web.setFetch((url, opts) => net.fetch(url, opts));
 
@@ -29,12 +36,18 @@ const P = {
 
 const db = new Store(P.db, DEFAULT_DB);
 db.data.settings = { ...DEFAULT_DB.settings, ...db.data.settings };
+if ((db.data.version || 1) < 2) { db.data.fonts = {}; db.data.version = 2; }
+db.data.watchSeen = db.data.watchSeen || [];
 const vec = new Store(P.vectors, { v: {} });
 
 let mainWin = null;
 let quickWin = null;
 let browserWin = null;
 let indexing = false;
+let lastSite = null;
+const remoteInfo = new Map();
+let quitting = false;
+let tray = null;
 
 // ---------- helpers ----------
 function effectiveCategory(f) {
@@ -202,10 +215,20 @@ function createMain() {
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false }
   });
-  mainWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  mainWin.once('ready-to-show', () => mainWin.show());
+  mainWin.loadURL(appUrl('renderer/index.html'));
+  mainWin.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) mainWin.show(); });
+  mainWin.on('close', (e) => {
+    if (!quitting && db.data.settings.runInBackground !== false) {
+      e.preventDefault();
+      mainWin.hide();
+      if (!db.data.settings.trayHintShown) {
+        db.data.settings.trayHintShown = true; db.save();
+        if (tray && tray.displayBalloon) tray.displayBalloon({ title: 'Fontix ממשיך לרוץ ברקע', content: 'החיפוש המהיר זמין ב-' + (db.data.settings.hotkey || 'Ctrl+Alt+F') + '. ליציאה: לחיצה ימנית על האייקון ליד השעון.' });
+      }
+    }
+  });
   if (process.env.FONTIX_SHOT) devShots(mainWin);
-  mainWin.on('closed', () => { mainWin = null; app.quit(); });
+  mainWin.on('closed', () => { mainWin = null; if (quitting || db.data.settings.runInBackground === false) app.quit(); });
   mainWin.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }
 
@@ -219,7 +242,7 @@ function toggleQuick() {
     backgroundColor: '#1d1d1f', title: 'Fontix - חיפוש מהיר',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false }
   });
-  quickWin.loadFile(path.join(__dirname, 'renderer', 'quick.html'));
+  quickWin.loadURL(appUrl('renderer/quick.html'));
   quickWin.once('ready-to-show', () => { quickWin.center(); quickWin.show(); quickWin.focus(); });
   quickWin.on('blur', () => { if (quickWin && !quickWin.webContents.isDevToolsOpened()) quickWin.hide(); });
 }
@@ -244,7 +267,7 @@ function openBrowser(url) {
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, webviewTag: true }
   });
-  browserWin.loadFile(path.join(__dirname, 'renderer', 'browser.html'), { query: { url: url || '' } });
+  browserWin.loadURL(appUrl('renderer/browser.html', { url: url || '' }));
   browserWin.on('closed', () => { browserWin = null; });
 }
 
@@ -253,7 +276,7 @@ function setupBrowserDownloads() {
   ses.on('will-download', (event, item, wc) => {
     const name = item.getFilename();
     const ext = path.extname(name).toLowerCase();
-    const okExt = ['.ttf', '.otf', '.ttc', '.otc', '.zip'];
+    const okExt = ['.ttf', '.otf', '.ttc', '.otc', '.zip', '.woff', '.woff2'];
     if (!okExt.includes(ext)) {
       item.cancel();
       toast(`"${name}" אינו קובץ פונט או ZIP, ולכן לא הורד`, 'warn');
@@ -271,7 +294,7 @@ function setupBrowserDownloads() {
       if (st !== 'completed') { toast(`ההורדה של ${name} לא הושלמה`, 'warn'); return; }
       const buf = fs.readFileSync(target);
       fs.rmSync(target, { force: true });
-      const files = web.saveBuffer(buf, path.basename(target), dir);
+      const files = await web.saveBuffer(buf, path.basename(target), dir);
       if (!files.length) { toast(`לא נמצאו פונטים בתוך ${name}`, 'warn'); return; }
       await installPaths(files, { source: { site, url: pageUrl }, libraryId: db.data.settings.lastLibrary || null });
     });
@@ -368,7 +391,7 @@ const handlers = {
   'install-dialog': async (libraryId) => {
     const r = await dialog.showOpenDialog(mainWin, {
       title: 'בחר פונטים להתקנה', properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'פונטים ו-ZIP', extensions: ['ttf', 'otf', 'ttc', 'otc', 'zip'] }]
+      filters: [{ name: 'פונטים ו-ZIP', extensions: ['ttf', 'otf', 'ttc', 'otc', 'zip', 'woff', 'woff2'] }]
     });
     if (r.canceled) return null;
     return handlers['install-paths'](r.filePaths, libraryId);
@@ -381,7 +404,8 @@ const handlers = {
   'install-paths': async (paths, libraryId) => {
     const expanded = [];
     for (const p of paths) {
-      if (/\.zip$/i.test(p)) expanded.push(...web.extractZip(fs.readFileSync(p), path.join(P.staging, 'zip-' + Date.now())));
+      if (/\.zip$/i.test(p)) expanded.push(...await web.extractZip(fs.readFileSync(p), path.join(P.staging, 'zip-' + Date.now())));
+      else if (/\.woff2?$/i.test(p)) expanded.push(...await web.saveBuffer(fs.readFileSync(p), path.basename(p), path.join(P.staging, 'woff-' + Date.now())));
       else if (fs.existsSync(p) && fs.statSync(p).isDirectory()) expanded.push(...fonts.listFontFiles(p, true));
       else expanded.push(p);
     }
@@ -471,6 +495,8 @@ const handlers = {
     const before = db.data.settings.hotkey;
     Object.assign(db.data.settings, patch);
     if (patch.hotkey && patch.hotkey !== before) registerHotkey();
+    if ('watchEnabled' in patch || 'watchFolder' in patch) startWatch(true);
+    if ('startWithWindows' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!patch.startWithWindows, args: ['--hidden'] });
     changed();
   },
   // web
@@ -487,6 +513,78 @@ const handlers = {
     return installPaths(files, { source: { site, url: pageUrl }, libraryId });
   },
   'open-browser': (url) => openBrowser(url),
+  'fetch-font': async (url, referer) => {
+    if (url.startsWith('data:')) return Buffer.from(url.split(',')[1] || '', 'base64');
+    const res = await net.fetch(url, { headers: referer ? { Referer: referer } : {} });
+    if (!res.ok) throw new Error('הפונט לא נטען (' + res.status + ')');
+    const buf = Buffer.from(await res.arrayBuffer());
+    try { const fk = require('fontkit').create(buf); const f = fk.fonts ? fk.fonts[0] : fk; remoteInfo.set(url, { hebrew: f.hasGlyphForCodePoint(0x05D0) && f.hasGlyphForCodePoint(0x05E9) }); } catch (_) {}
+    return buf;
+  },
+  'font-url-info': (url) => remoteInfo.get(url) || null,
+  'site-detect': async (url) => {
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    const r = await sitefonts.detect(BrowserWindow, url, 'persist:fontix-browser', async (u, ref) => {
+      const res = await net.fetch(u, { headers: { Referer: ref } });
+      if (!res.ok) throw new Error(String(res.status));
+      return res.text();
+    });
+    lastSite = r;
+    return r;
+  },
+  // fam: one family from site-detect. force: user confirmed a non-free license.
+  'site-install': async (fam, pageUrl, libraryId, preferHebrew, force) => {
+    if (fam.provider === 'Adobe Fonts') throw new Error('פונטים של Adobe Fonts מופעלים דרך Creative Cloud ולא מורדים מאתרים');
+    const dir = path.join(P.staging, 'site-' + Date.now());
+    fs.mkdirSync(dir, { recursive: true });
+    const files = [];
+    let license = null;
+    for (const face of fam.faces) {
+      const f = sitefonts.pickFile(face, preferHebrew);
+      if (!f) continue;
+      let buf = await handlers['fetch-font'](f.url, pageUrl);
+      buf = await sfnt.toSfnt(buf);
+      const ext = sfnt.kind(buf) === 'otf' ? '.otf' : '.ttf';
+      const tmpFile = path.join(dir, `tmp-${face.weight}${face.italic ? 'i' : ''}${ext}`);
+      fs.writeFileSync(tmpFile, buf);
+      const parsed = fonts.parseFile(tmpFile)[0];
+      if (parsed && parsed.license) license = license || parsed.license;
+      const badName = !parsed || !parsed.family || /^(false|null|undefined|font|webfont)$/i.test(parsed.family) || parsed.family.length < 2;
+      const mismatch = parsed && parsed.family && !parsed.family.toLowerCase().replace(/\W/g, '').includes(fam.family.toLowerCase().replace(/\W/g, '').slice(0, 6));
+      if (badName || mismatch) buf = sfnt.renameSfnt(buf, fam.family, face.variable ? 400 : face.weight, face.italic);
+      const safe = fam.family.replace(/[^A-Za-z0-9\u0590-\u05FF ]/g, '').trim() || 'SiteFont';
+      const out = path.join(dir, `${safe}-${face.weight}${face.italic ? 'Italic' : ''}${ext}`);
+      fs.writeFileSync(out, buf);
+      fs.rmSync(tmpFile, { force: true });
+      files.push(out);
+    }
+    if (!files.length) throw new Error('לא נמצאו קבצים להורדה');
+    const free = ['OFL', 'Apache', 'UFL', 'חופשי'].includes(license);
+    if (!free && !force) return { needsConfirm: true, license: license || 'לא ידוע' };
+    let site = ''; try { site = new URL(pageUrl).hostname.replace(/^www\./, ''); } catch (_) {}
+    const partial = fam.faces.some((x) => x.files.length > 1);
+    const r = await installPaths(files, { source: { site, url: pageUrl, fromSite: true, partial }, libraryId });
+    return { ...r, partial };
+  },
+  'fontshare-catalog': () => web.fontshareCatalog(path.join(USER, 'cache', 'fontshare.json')),
+  'fontshare-install': async (item, libraryId) => {
+    const files = await web.downloadFontshare(item, path.join(P.staging, 'fs-' + item.slug + '-' + Date.now()));
+    return installPaths(files, { source: { site: 'Fontshare', url: `https://www.fontshare.com/fonts/${item.slug}` }, categoryHint: item.category, libraryId });
+  },
+  'watch-folder-dialog': async () => {
+    const r = await dialog.showOpenDialog(mainWin, { title: 'בחר תיקייה למעקב', properties: ['openDirectory'] });
+    if (r.canceled) return null;
+    db.data.settings.watchFolder = r.filePaths[0];
+    db.data.settings.watchEnabled = true;
+    startWatch(true);
+    changed();
+    return r.filePaths[0];
+  },
+  'detect-in-main': (url) => {
+    if (!mainWin) createMain();
+    mainWin.show(); mainWin.focus();
+    mainWin.webContents.send('detect-site', url);
+  },
   'catalog': () => web.catalog(P.catalog),
   'catalog-preview-url': (item, heb) => web.previewUrl(item, heb),
   'catalog-install': async (item, libraryId) => {
@@ -578,6 +676,65 @@ for (const [name, fn] of Object.entries(handlers)) {
   });
 }
 
+// ---------- watch folder ----------
+let watcher = null;
+let watchTimer = null;
+const WATCH_EXT = /\.(ttf|otf|ttc|otc|zip|woff2?)$/i;
+function watchKey(p, st) { return `${p.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`; }
+function startWatch(baseline) {
+  if (watcher) { watcher.close(); watcher = null; }
+  const s = db.data.settings;
+  if (!s.watchEnabled || !s.watchFolder || !fs.existsSync(s.watchFolder)) return;
+  const seen = new Set(db.data.watchSeen);
+  if (baseline) {
+    // files already in the folder when watching starts are not installed
+    for (const n of fs.readdirSync(s.watchFolder)) {
+      const p = path.join(s.watchFolder, n);
+      try { const st = fs.statSync(p); if (st.isFile() && WATCH_EXT.test(n)) seen.add(watchKey(p, st)); } catch (_) {}
+    }
+    db.data.watchSeen = [...seen].slice(-3000); db.save();
+  }
+  try {
+    watcher = fs.watch(s.watchFolder, () => { clearTimeout(watchTimer); watchTimer = setTimeout(checkWatch, 2500); });
+  } catch (e) { toast('לא ניתן לעקוב אחרי התיקייה: ' + e.message, 'warn'); }
+}
+async function checkWatch() {
+  const dir = db.data.settings.watchFolder;
+  const seen = new Set(db.data.watchSeen);
+  const fresh = [];
+  for (const n of fs.readdirSync(dir)) {
+    if (!WATCH_EXT.test(n) || /\.(crdownload|part|tmp)$/i.test(n)) continue;
+    const p = path.join(dir, n);
+    let st; try { st = fs.statSync(p); } catch (_) { continue; }
+    if (!st.isFile()) continue;
+    const k = watchKey(p, st);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    fresh.push(p);
+  }
+  db.data.watchSeen = [...seen].slice(-3000);
+  if (!fresh.length) { db.save(); return; }
+  toast(`נמצאו ${fresh.length} קבצים חדשים בתיקיית המעקב`);
+  await handlers['install-paths'](fresh, db.data.settings.lastLibrary || null);
+}
+
+// ---------- tray ----------
+function createTray() {
+  if (tray) return;
+  const img = nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip('Fontix');
+  const menu = () => Menu.buildFromTemplate([
+    { label: 'פתיחת Fontix', click: () => { if (!mainWin) createMain(); mainWin.show(); mainWin.focus(); } },
+    { label: 'חיפוש מהיר (' + (db.data.settings.hotkey || 'Ctrl+Alt+F') + ')', click: toggleQuick },
+    { label: 'דפדפן פונטים', click: () => openBrowser('') },
+    { type: 'separator' },
+    { label: 'יציאה', click: () => { quitting = true; app.quit(); } }
+  ]);
+  tray.setContextMenu(menu());
+  tray.on('click', () => { if (!mainWin) createMain(); if (mainWin.isVisible() && mainWin.isFocused()) mainWin.hide(); else { mainWin.show(); mainWin.focus(); } });
+}
+
 // Developer check: captures screenshots of each screen and logs renderer errors.
 function devShots(win) {
   win.webContents.on('console-message', (_e, level, msg, line, src) => { if (level >= 2) console.log('[renderer]', msg, src + ':' + line); });
@@ -589,7 +746,7 @@ function devShots(win) {
     for (const st of steps) {
       const [tab, js] = st.split('|');
       await win.webContents.executeJavaScript(`document.querySelector('[data-view="${tab}"]').click(); ${js ? decodeURIComponent(js) : ''}`).catch((e) => console.log('step', e.message));
-      await wait(3500);
+      await wait(+process.env.FONTIX_WAIT || 3500);
       const img = await win.webContents.capturePage();
       fs.writeFileSync(path.join(dir, tab + '.png'), img.toPNG());
     }
@@ -607,7 +764,16 @@ app.on('web-contents-created', (_e, wc) => {
 app.on('second-instance', () => { if (mainWin) { if (mainWin.isMinimized()) mainWin.restore(); mainWin.focus(); } });
 
 app.whenReady().then(() => {
+  const root = path.resolve(__dirname);
+  protocol.handle('app', (req) => {
+    const u = new URL(req.url);
+    const file = path.resolve(root, '.' + decodeURIComponent(u.pathname));
+    if (!file.startsWith(root)) return new Response('forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
   Menu.setApplicationMenu(null);
+  createTray();
+  startWatch(false);
   setupBrowserDownloads();
   createMain();
   registerHotkey();
@@ -622,5 +788,6 @@ app.whenReady().then(() => {
   }
 });
 
+app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => { globalShortcut.unregisterAll(); db.flush(); vec.flush(); });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (quitting || db.data.settings.runInBackground === false) app.quit(); });

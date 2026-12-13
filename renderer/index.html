@@ -2,7 +2,7 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob: https://cdn.jsdelivr.net; img-src 'self' data: blob:; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob:; connect-src 'self'">
 <title>Fontix</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -28,6 +28,7 @@
 <div class="filters" role="group" aria-label="סינון">
   <label>קטגוריה <select id="f-cat" class="field select"></select></label>
   <label>שפה <select id="f-lang" class="field select"></select></label>
+  <label>מכיל תו <input id="f-chars" class="field" type="text" maxlength="6" style="width:90px" dir="auto" placeholder="₪ ״"></label>
   <label>מיון <select id="f-sort" class="field select">
     <option value="name">שם</option><option value="recent">התקנה אחרונה</option><option value="rating">דירוג</option><option value="styles">מספר משקלים</option>
   </select></label>
@@ -39,7 +40,7 @@
 
 <nav class="tabs" role="tablist" aria-label="מסכים">
   <button role="tab" id="tab-library" aria-selected="true" aria-controls="main-area" data-view="library">הספרייה</button>
-  <button role="tab" id="tab-catalog" aria-selected="false" aria-controls="main-area" data-view="catalog">Google Fonts</button>
+  <button role="tab" id="tab-catalog" aria-selected="false" aria-controls="main-area" data-view="catalog">קטלוגים</button>
   <button role="tab" id="tab-web" aria-selected="false" aria-controls="main-area" data-view="web">מהרשת</button>
   <button role="tab" id="tab-identify" aria-selected="false" aria-controls="main-area" data-view="identify">זיהוי מתמונה</button>
   <button role="tab" id="tab-scan" aria-selected="false" aria-controls="main-area" data-view="scan">סריקת קובץ</button>

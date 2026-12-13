@@ -21,6 +21,7 @@ document.getElementById('back').onclick = () => wv.canGoBack() && wv.goBack();
 document.getElementById('fwd').onclick = () => wv.canGoForward() && wv.goForward();
 document.getElementById('reload').onclick = () => wv.reload();
 document.getElementById('go').onclick = () => go(addr.value);
+document.getElementById('detect').onclick = () => api.call('detect-in-main', wv.getURL());
 addr.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(addr.value); });
 api.on('browser-go', (u) => go(u));
 api.on('toast', (t) => toast(t.text, t.kind));

@@ -5,7 +5,7 @@ import { similar } from './similar.js';
 // ---------- state ----------
 export const S = { fonts: [], byId: new Map(), families: [], famByKey: new Map(), libraries: [], favorites: [], notes: {}, ratings: {}, recents: [], sources: {}, settings: {}, indexing: false };
 export const U = {
-  lib: 'all', search: '', sample: '', size: 36, view: 'list', hebrewOnly: false, cat: '', lang: '', sort: 'name',
+  lib: 'all', search: '', chars: '', sample: '', size: 36, view: 'list', hebrewOnly: false, cat: '', lang: '', sort: 'name',
   fam: null, face: null, compare: new Set(), tab: 'library', filtered: [], learned: {}
 };
 
@@ -88,6 +88,10 @@ export function filteredFamilies() {
   if (U.hebrewOnly) list = list.filter((f) => f.hasHebrew);
   if (U.cat) list = list.filter((f) => f.faces.some((x) => effCategory(x) === U.cat));
   if (U.lang) list = list.filter((f) => f.languages.includes(U.lang));
+  if (U.chars) {
+    const codes = [...U.chars].map((c) => c.codePointAt(0)).filter((c) => c > 0x20);
+    if (codes.length) list = list.filter((f) => f.faces.some((x) => codes.every((c) => hasCode(x, c))));
+  }
   if (U.search) {
     const q = U.search.toLowerCase();
     list = list.filter((f) => f.name.toLowerCase().includes(q) || (f.hebrewName && f.hebrewName.includes(U.search)) || f.faces.some((x) => (x.fullName || '').toLowerCase().includes(q) || (x.postscript || '').toLowerCase().includes(q)));
@@ -102,6 +106,17 @@ export function filteredFamilies() {
     list = list.slice().sort(by);
   }
   return list;
+}
+
+export function hasCode(face, c) {
+  const r = face.ranges;
+  if (!r) return true;
+  let lo = 0, hi = r.length - 1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (c < r[m][0]) hi = m - 1; else if (c > r[m][1]) lo = m + 1; else return true;
+  }
+  return false;
 }
 
 function famRating(f) { return Math.max(0, ...f.faces.map((x) => S.ratings[x.id] || 0)); }
@@ -646,6 +661,7 @@ function wire() {
   $('f-cat').onchange = (e) => { U.cat = e.target.value; renderMain(); };
   $('f-lang').onchange = (e) => { U.lang = e.target.value; renderMain(); };
   $('f-sort').onchange = (e) => { U.sort = e.target.value; renderMain(); };
+  $('f-chars').addEventListener('input', (e) => { U.chars = e.target.value.trim(); if (U.tab !== 'library') setTab('library'); else renderMain(); });
   $('compare-btn').onclick = () => setTab('compare');
   $('install-btn').onclick = (e) => openMenu(e, [
     { label: 'התקנת קבצי פונט או ZIP', run: () => call('install-dialog', isUserLib(U.lib) ? U.lib : null) },
@@ -689,6 +705,7 @@ function wire() {
   api.on('toast', (t) => toast(t.text, t.kind));
   api.on('index-progress', (p) => { $('status-left').textContent = `סורק פונטים מותקנים... ${p.done} מתוך ${p.total}`; });
   api.on('select-font', (id) => { setTab('library'); selectFace(id); renderMain(); });
+  api.on('detect-site', (url) => { U.detectUrl = url; setTab('web'); });
 }
 
 window.__fontix = { S, U, similar };
