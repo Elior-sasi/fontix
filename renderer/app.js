@@ -1,7 +1,7 @@
 import { api, h, clear, call, toast, loadFont, fontStack, CATEGORIES, LANG_NAMES, SAMPLES, hasHebrew, hasJapanese, representative, weightName, copyFormats, copyText, confirmDialog, promptDialog } from './lib.js';
 import { views } from './views.js';
 import { similar } from './similar.js';
-import { readText } from './ocr.js';
+import { readTextBox, cropTo } from './ocr.js';
 
 // ---------- state ----------
 export const S = { fonts: [], byId: new Map(), families: [], famByKey: new Map(), libraries: [], favorites: [], notes: {}, ratings: {}, recents: [], sources: {}, settings: {}, indexing: false };
@@ -873,11 +873,13 @@ async function remoteIdentify({ rid, image }) {
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = image; });
     const k = Math.min(1, 1600 / Math.max(img.width, img.height));
-    const c = document.createElement('canvas');
+    let c = document.createElement('canvas');
     c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const text = await readText(c);
+    const ocr = await readTextBox(c);
+    const text = ocr.text;
     if (!text) return reply({ error: 'לא נמצא טקסט בתמונה. נסה לסמן רק את הכותרת.' });
+    c = cropTo(c, ocr.box); // compare only the words that were read
     const local = (await similar.identify(c, text)).slice(0, 8).map((x) => ({ id: x.face.id, name: x.fam.name, fullName: x.face.fullName, score: x.score }));
     const out = { text, local, heb: [], gf: [] };
     const previewUrl = (item, heb) => api.call('catalog-preview-url', item, heb);

@@ -2,7 +2,7 @@
 import { api, h, clear, call, toast, loadFont, loadUrlFont, fontStack, CATEGORIES, LANG_NAMES, copyText, confirmDialog, weightName, promptDialog } from './lib.js';
 import { S, U, setTab, selectFace, toggleCompare, applySettingsClasses, faceMenu, uninstallFaces, effCategory, applyPreview, matchesSmart, allTags, filteredFamilies, selectLib, previewText } from './app.js';
 import { similar } from './similar.js';
-import { readText } from './ocr.js';
+import { readTextBox, cropTo } from './ocr.js';
 
 const CAT_FROM_GF = { 'sans-serif': 'sans', serif: 'serif', display: 'display', handwriting: 'handwriting', monospace: 'monospace' };
 
@@ -367,13 +367,15 @@ function identifyView(main) {
     crop.getContext('2d').drawImage(img, r.x, r.y, r.w, r.h, 0, 0, crop.width, crop.height);
     return crop;
   };
-  let ocrRun = 0;
+  let ocrRun = 0, ocrBox = null, ocrText = '';
   const runOcr = async () => {
     if (!img) return;
     const my = ++ocrRun;
     ocrStatus.textContent = 'קורא את הטקסט...';
     try {
-      const t = await readText(cropNow());
+      const r = await readTextBox(cropNow());
+      const t = r.text;
+      ocrBox = r.box; ocrText = t;
       if (my !== ocrRun) return;
       if (t) {
         text.value = t; userTyped = false; ocrStatus.textContent = 'הטקסט נקרא. אפשר לתקן אותו לפני הזיהוי.';
@@ -388,7 +390,8 @@ function identifyView(main) {
     if (!img) { err.textContent = 'צריך קודם להדביק או לפתוח תמונה'; zone.focus(); return; }
     const t = text.value.trim();
     if (!t) { err.textContent = 'צריך את הטקסט שבתמונה. לחץ על "קריאה אוטומטית" או הקלד אותו.'; text.focus(); return; }
-    const crop = cropNow();
+    // when the text is still what OCR read, compare only the area of those words
+    const crop = (ocrBox && t === ocrText) ? cropTo(cropNow(), ocrBox) : cropNow();
     go.disabled = true; clear(res);
     try {
       status.textContent = 'משווה לספרייה שלך...';

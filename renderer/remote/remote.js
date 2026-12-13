@@ -243,15 +243,19 @@
   function localRow(x, sample) {
     const fam = famByKey.get((S.fonts.find((f) => f.id === x.id) || {}).family?.toLowerCase());
     const pv = lazyFont(h('div', { class: 'pv', dir: 'auto', 'aria-hidden': 'true', style: { fontSize: '24px' }, text: sample }), x.id, fontUrl(x.id));
-    return h('div', { class: 'res' }, h('span', { class: 'tag', text: Math.round(x.score * 100) + '%' }),
-      h('div', { class: 'grow' }, h('b', { text: x.name }), pv),
-      h('button', { class: 'btn small', text: 'העתקה', 'aria-label': `העתקת ${x.fullName} למחשב`, onclick: () => copyPc(x.fullName, x.id) }),
-      fam ? h('button', { class: 'btn small', text: 'פתיחה', onclick: () => { stack.push(camera); detail(fam, x.id); } }) : null);
+    return h('div', { class: 'res col' },
+      h('div', { class: 'res-head' }, h('b', { text: x.name }), h('span', { class: 'tag', text: Math.round(x.score * 100) + '%' })),
+      pv,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', text: 'העתקה למחשב', 'aria-label': `העתקת ${x.fullName} למחשב`, onclick: () => copyPc(x.fullName, x.id) }),
+        fam ? h('button', { class: 'btn small', text: 'פתיחה', onclick: () => { stack.push(camera); detail(fam, x.id); } }) : null));
   }
   function gfRow(x, sample, hebrewPreview) {
     const b = h('button', { class: 'btn small p', text: 'התקנה במחשב', 'aria-label': `התקנת ${x.family} במחשב` });
     b.onclick = async () => { b.disabled = true; b.textContent = 'מתקין...'; try { await api('catalog-install', { id: x.id }); b.textContent = 'הותקן'; toast(x.family + ' הותקן במחשב'); await loadState(); } catch (e) { b.disabled = false; b.textContent = 'התקנה במחשב'; toast(e.message, true); } };
-    return h('div', { class: 'res' }, h('span', { class: 'tag', text: Math.round(x.score * 100) + '%' }), h('div', { class: 'grow' }, h('b', { text: x.family }), h('div', { class: 'muted', text: 'Google Fonts' })), b);
+    return h('div', { class: 'res col' },
+      h('div', { class: 'res-head' }, h('b', { text: x.family }), h('span', { class: 'tag', text: Math.round(x.score * 100) + '%' })),
+      h('div', { class: 'muted', text: 'Google Fonts' }), b);
   }
   function showResults(box, out) {
     const sample = out.text;

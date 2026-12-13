@@ -46,3 +46,9 @@ h2 { font-size: 1.05em; margin: 16px 14px 6px; }
 
 * { scrollbar-width: none; }
 *::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
+.res.col { flex-direction: column; align-items: stretch; gap: 6px; }
+.res-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.res-head b { overflow-wrap: anywhere; }
+.res.col .pv { white-space: normal; overflow-wrap: anywhere; }
+.res.col .btn.small { flex: 1; }
